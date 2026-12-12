@@ -9,10 +9,14 @@
 # Send (default): reads each reviewer's report (its newest reply since its last prompt; the session
 # must be idle), refuses an empty report or one holding "<tool_call>" (a model that wrote its tool
 # calls as text never finished), fills the template cross-review.md ({TIP}, {REPORT}) with the
-# OTHER reviewer's report and prompts each session. Saves cross.txt, cross-request.json and
-# cross.sent (the prompt's message id) in each folder. --tip defaults to review-ref.txt.
-# --collect: after watch.sh reports both idle, saves each reply as cross.md (cross2.md after
-# --second) and prints, per reviewer, its "Withdrawn" and "Remaining disagreements" lists.
+# OTHER reviewer's report and prompts each session. Saves report.md, cross.txt,
+# cross-request.json and cross.sent (the prompt's user-message id) in each folder. A rerun skips a
+# reviewer whose cross.sent message is on the server (so a partial send is finished by running
+# it again) and uses that reviewer's saved report.md. --tip defaults to review-ref.txt.
+# --collect: after watch.sh reports both idle, takes each reviewer's reply to the prompt in
+# cross.sent (the newest assistant message after that user message and before any later one),
+# saves it as cross.md (cross2.md after --second) and prints, per reviewer, its "Withdrawn" and
+# "Remaining disagreements" lists.
 # --second: the one optional follow-up, only while disagreements remain: each reviewer gets the
 # other's cross.md and answers only the disputes about its own findings (template cross-second.md).
 # Never more than this one extra exchange.
@@ -30,7 +34,7 @@ while [ $# -gt 0 ]; do
         --tip) tip="$2"; shift 2 ;;
         --collect) mode=collect; shift ;;
         --second) mode=second; shift ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -55,12 +59,31 @@ if [ -z "$tip" ]; then
     tip="${ra:-$rb}"; [ -n "$tip" ] || tip="the tip you reviewed"
 fi
 
-# reply X: the newest reply of reviewer X since its last prompt, checked; dies with the reason.
+# messages X: reviewer X's message list.
+messages() { oc_api GET "/api/session/${sid[$1]}/message" || die "could not read the messages of ${name[$1]} (session ${sid[$1]})"; }
+
+# delivered X STAGE: X has STAGE.sent and the user message it names is on the server.
+delivered() {
+    local id; id="$(cat "${dir[$1]}/$2.sent" 2>/dev/null || true)"; [ -n "$id" ] || return 1
+    messages "$1" | jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' >/dev/null
+}
+
+# reply X [ANCHOR]: reviewer X's reply, checked; dies with the reason. Without ANCHOR the reply to
+# its last prompt; with ANCHOR (a user-message id) the reply to that prompt: the messages after it
+# and before the next user message.
 reply() {
     local msgs text
-    msgs="$(oc_api GET "/api/session/${sid[$1]}/message")" || die "could not read the messages of ${name[$1]} (session ${sid[$1]})"
+    msgs="$(messages "$1")" || exit 2
+    if [ -n "${2:-}" ]; then
+        jq -e --arg id "$2" 'any(.data[]?; .type == "user" and .id == $id)' <<<"$msgs" >/dev/null \
+            || die "${name[$1]} (session ${sid[$1]}): the prompt $2 (from its .sent file) is not in its message list"
+        # Keep only the anchor and what follows it up to the next prompt: then "since the last prompt" is "since the anchor".
+        msgs="$(oc_newest_first <<<"$msgs" | jq -c --arg id "$2" '.data |= (
+            (map(.type == "user" and .id == $id) | index(true)) as $a | .[0:$a + 1]
+            | (map(.type) | indices("user")) as $u | if ($u | length) > 1 then .[$u[-2] + 1:] else . end)')"
+    fi
     oc_newest_first <<<"$msgs" | jq -e '.data | (map(.type) | index("user")) as $u | .[0:$u] | any(.type == "idle")' >/dev/null \
-        || die "${name[$1]} (session ${sid[$1]}) is not idle since its last prompt: wait for watch.sh to report it"
+        || die "${name[$1]} (session ${sid[$1]}) has not finished its reply to ${2:-its last prompt}: wait for watch.sh to report it"
     text="$(oc_final_text <<<"$msgs")"
     [ -n "${text//[[:space:]]/}" ] || die "${name[$1]} (session ${sid[$1]}): its newest reply has no text, so there is no report to use"
     if grep -qF '<tool_call>' <<<"$text"; then
@@ -95,30 +118,52 @@ watch_hint() { echo "chargehand: watch both (run_in_background): watch.sh --proj
 
 case "$mode" in
 send)
-    for x in A B; do [ ! -e "${dir[$x]}/cross.sent" ] || die "the cross-examination was already sent to ${name[$x]} (${dir[$x]}/cross.sent): --collect, then --second if needed"; done
-    rep_a="$(reply A)"; rep_b="$(reply B)"
-    send A cross "$here/../cross-review.md" "$rep_b"
-    send B cross "$here/../cross-review.md" "$rep_a"
+    # A reviewer that already has its prompt (a rerun after a partial send) is skipped, and its
+    # report comes from report.md: its session has moved on to answering.
+    declare -A done_=() report=()
+    for x in A B; do
+        if delivered "$x" cross; then
+            done_[$x]=1
+            [ -s "${dir[$x]}/report.md" ] || die "${name[$x]} already has its prompt but no report.md is saved"
+            report[$x]="$(<"${dir[$x]}/report.md")"
+        else
+            report[$x]="$(reply "$x")" || exit 2
+        fi
+    done
+    [ -z "${done_[A]:-}" ] || [ -z "${done_[B]:-}" ] \
+        || die "the cross-examination was already sent to both (cross.sent): --collect, then --second if needed"
+    for x in A B; do [ -n "${done_[$x]:-}" ] || printf '%s\n' "${report[$x]}" > "${dir[$x]}/report.md"; done
+    for x in A B; do
+        o=B; [ "$x" = A ] || o=A
+        if [ -n "${done_[$x]:-}" ]; then echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross.sent")"
+        else send "$x" cross "$here/../cross-review.md" "${report[$o]}"; fi
+    done
     watch_hint ;;
 second)
+    declare -A done_=()
     for x in A B; do
-        [ ! -e "${dir[$x]}/cross2.sent" ] || die "the follow-up was already sent to ${name[$x]}: there is never more than one extra exchange; take the remaining disagreements to the owner"
         [ -s "${dir[$x]}/cross.md" ] || die "no cross.md for ${name[$x]}: run --collect first"
+        ! delivered "$x" cross2 || done_[$x]=1
     done
+    [ -z "${done_[A]:-}" ] || [ -z "${done_[B]:-}" ] \
+        || die "the follow-up was already sent to both: there is never more than one extra exchange; take the remaining disagreements to the owner"
     disputes=
     for x in A B; do
         l="$(section "Remaining disagreements" < "${dir[$x]}/cross.md" | grep -viE '^[[:space:]*-]*none\.?[[:space:]]*$' || true)"
         [ -z "$l" ] || disputes=1
     done
     if [ -z "$disputes" ]; then echo "no remaining disagreements in either cross.md: nothing to follow up"; exit 0; fi
-    send A cross2 "$here/../cross-second.md" "$(<"${dir[B]}/cross.md")"
-    send B cross2 "$here/../cross-second.md" "$(<"${dir[A]}/cross.md")"
+    for x in A B; do
+        o=B; [ "$x" = A ] || o=A
+        if [ -n "${done_[$x]:-}" ]; then echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross2.sent")"
+        else send "$x" cross2 "$here/../cross-second.md" "$(<"${dir[$o]}/cross.md")"; fi
+    done
     watch_hint ;;
 collect)
     if [ -e "$da/cross2.sent" ] && [ -e "$db/cross2.sent" ]; then stage=cross2
     elif [ -e "$da/cross.sent" ] && [ -e "$db/cross.sent" ]; then stage=cross
     else die "nothing to collect: the cross-examination was not sent to both (no cross.sent in both folders)"; fi
-    rep_a="$(reply A)"; rep_b="$(reply B)"
+    rep_a="$(reply A "$(<"$da/$stage.sent")")"; rep_b="$(reply B "$(<"$db/$stage.sent")")"
     printf '%s\n' "$rep_a" > "$da/$stage.md"; printf '%s\n' "$rep_b" > "$db/$stage.md"
     for x in A B; do
         echo "== ${name[$x]} (${dir[$x]}/$stage.md)"

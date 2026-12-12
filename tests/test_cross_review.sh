@@ -47,7 +47,6 @@ test_each_reviewer_gets_the_others_report() {
     assert_eq "message id recorded (A)" "$(cat "$d/07a-review/cross.sent")" "msg_pa"
     assert_eq "message id recorded (B)" "$(cat "$d/07a-review-kimi/cross.sent")" "msg_pb"
     assert_contains "prints what it sent" "$out" "sent 07a-review ses_a msg_pa"
-    out="$(cross 2>&1)"; assert_eq "not sent twice" "$?" "2"; assert_contains "says why" "$out" "already sent"
 }
 test_explicit_tip_and_a_folder_path() {
     setup_two
@@ -67,7 +66,7 @@ test_an_empty_report_is_refused() {
 }
 test_a_busy_reviewer_is_refused() {
     setup_two; msgs ses_b "$REP_B" 0
-    out="$(cross 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "not idle"
+    out="$(cross 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "has not finished"
 }
 test_reviews_of_different_tips_are_refused() {
     setup_two; echo review/07a-fff0000 > "$HARNESS_STATE_DIR/demo/briefs/07a-review-kimi/review-ref.txt"
@@ -77,11 +76,11 @@ test_missing_sid_is_refused() {
     start_api; review 07a-review ses_a
     out="$(cross 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says which" "$out" "no review session"
 }
-cross_reply() {   # cross_reply SID: the session after its cross reply (prompt u2 at 50, reply, idle)
-    fixture GET "/api/session/$1/message" "$(jq -nc --arg t "$2" '{data: [
+cross_reply() {   # cross_reply SID TEXT: the session after its cross reply (prompt msg_p<x> at 50, reply, idle)
+    fixture GET "/api/session/$1/message" "$(jq -nc --arg t "$2" --arg p "msg_p${1#ses_}" '{data: [
         {type: "idle", outcome: "succeeded", time: {created: 70}},
         {type: "assistant", id: "c1", time: {created: 60}, content: [{type: "text", text: $t}]},
-        {type: "user", id: "u2", time: {created: 50}},
+        {type: "user", id: $p, time: {created: 50}},
         {type: "idle", outcome: "succeeded", time: {created: 40}},
         {type: "assistant", id: "a2", time: {created: 30}, content: [{type: "text", text: "old report"}]},
         {type: "user", id: "u1", time: {created: 10}}]}')"
@@ -114,9 +113,9 @@ test_collect_saves_replies_and_prints_the_lists() {
 }
 test_collect_before_the_reply_is_refused() {
     setup_two; cross >/dev/null 2>&1
-    fixture GET /api/session/ses_a/message '{"data": [{"type": "user", "id": "u2", "time": {"created": 50}}, {"type": "idle", "outcome": "succeeded", "time": {"created": 40}}]}'
+    fixture GET /api/session/ses_a/message '{"data": [{"type": "user", "id": "msg_pa", "time": {"created": 50}}, {"type": "idle", "outcome": "succeeded", "time": {"created": 40}}]}'
     cross_reply ses_b "$CROSS_B"
-    out="$(cross --collect 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "not idle"
+    out="$(cross --collect 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "has not finished"
 }
 test_collect_with_nothing_sent_is_refused() {
     setup_two; out="$(cross --collect 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "nothing to collect"
@@ -154,5 +153,60 @@ test_second_with_no_disagreements_sends_nothing() {
 test_second_before_collect_is_refused() {
     setup_two; cross >/dev/null 2>&1
     out="$(cross --second 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "--collect first"
+}
+test_collect_anchors_on_the_sent_prompt_not_a_later_one() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_b "$CROSS_B"
+    # Someone prompted A again after the cross prompt; A answered that too.
+    fixture GET /api/session/ses_a/message "$(jq -nc --arg t "$CROSS_A" '{data: [
+        {type: "user", id: "u1", time: {created: 10}},
+        {type: "assistant", id: "a2", time: {created: 30}, content: [{type: "text", text: "old report"}]},
+        {type: "idle", outcome: "succeeded", time: {created: 40}},
+        {type: "user", id: "msg_pa", time: {created: 50}},
+        {type: "assistant", id: "c1", time: {created: 60}, content: [{type: "text", text: $t}]},
+        {type: "idle", outcome: "succeeded", time: {created: 70}},
+        {type: "user", id: "u3", time: {created: 80}},
+        {type: "assistant", id: "c2", time: {created: 90}, content: [{type: "text", text: "fetched the new tip"}]},
+        {type: "idle", outcome: "succeeded", time: {created: 95}}]}')"
+    out="$(cross --collect 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_eq "the reply to the sent prompt, not the later one" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/cross.md")" "$CROSS_A"
+}
+test_collect_refuses_when_the_sent_prompt_is_not_on_the_server() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"
+    echo msg_gone > "$HARNESS_STATE_DIR/demo/briefs/07a-review-kimi/cross.sent"
+    out="$(cross --collect 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says which and why" "$out" "07a-review-kimi (session ses_b): the prompt msg_gone (from its .sent file) is not in its message list"
+}
+test_a_partial_send_is_finished_by_a_rerun() {
+    setup_two; rm "$API_DIR/fixtures/POST/api/session/ses_b/prompt.json"
+    out="$(cross 2>&1)"; assert_eq "B's send fails" "$?" "2"
+    d="$HARNESS_STATE_DIR/demo/briefs"
+    assert_eq "A has its prompt" "$(cat "$d/07a-review/cross.sent")" "msg_pa"
+    assert_eq "B has none" "$(ls "$d/07a-review-kimi/cross.sent" 2>/dev/null)" ""
+    # A's session has moved on: the server lists the cross prompt and A is busy answering it.
+    fixture GET /api/session/ses_a/message "$(jq -nc --arg t "$REP_A" '{data: [
+        {type: "user", id: "u1", time: {created: 10}},
+        {type: "assistant", id: "a2", time: {created: 30}, content: [{type: "text", text: $t}]},
+        {type: "idle", outcome: "succeeded", time: {created: 40}},
+        {type: "user", id: "msg_pa", time: {created: 50}}]}')"
+    fixture POST /api/session/ses_b/prompt '{"data": {"id": "msg_pb"}}'
+    out="$(cross 2>/dev/null)"; assert_eq "rerun: exit 0" "$?" "0"
+    assert_contains "A skipped" "$out" "already sent 07a-review ses_a msg_pa"
+    assert_eq "A prompted only once" "$(requests | jq -r 'select(.path == "/api/session/ses_a/prompt") | .path' | wc -l)" "1"
+    assert_contains "B gets A's report from report.md" "$(sent_text ses_b)" "$REP_A"
+    assert_eq "B recorded" "$(cat "$d/07a-review-kimi/cross.sent")" "msg_pb"
+    fixture GET /api/session/ses_b/message "$(jq -nc --arg t "$REP_B" '{data: [
+        {type: "user", id: "u1", time: {created: 10}},
+        {type: "assistant", id: "a2", time: {created: 30}, content: [{type: "text", text: $t}]},
+        {type: "idle", outcome: "succeeded", time: {created: 40}},
+        {type: "user", id: "msg_pb", time: {created: 50}}]}')"
+    out="$(cross 2>&1)"; assert_eq "both delivered: refused" "$?" "2"; assert_contains "says why" "$out" "already sent to both"
+}
+test_a_sent_file_whose_prompt_never_arrived_is_resent() {
+    setup_two; mkdir -p "$HARNESS_STATE_DIR/demo/briefs/07a-review"; echo msg_lost > "$HARNESS_STATE_DIR/demo/briefs/07a-review/cross.sent"
+    out="$(cross 2>/dev/null)"; assert_eq "exit 0" "$?" "0"
+    assert_contains "A sent again" "$out" "sent 07a-review ses_a msg_pa"
+    assert_eq "new id recorded" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/cross.sent")" "msg_pa"
 }
 run_tests
