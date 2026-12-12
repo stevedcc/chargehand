@@ -204,4 +204,66 @@ test_a_config_error_is_exit_2_not_server_down() {
     out="$(watch 07a 2>&1)"; assert_eq "exit 2" "$?" "2"
     assert_contains "says what" "$out" 'missing key "server_password"'
 }
+# The sandbox-Claude engine: watched from stream.jsonl and claude.pid, no server involved (these
+# tests start none). A live run is a sleep process whose PID and start time claude.pid records.
+CL_PID=
+claude_brief() {   # claude_brief TAG live|dead LINE...: a sandbox-Claude brief whose stream holds LINEs
+    local d="$HARNESS_STATE_DIR/demo/briefs/$1" pid st; mkdir -p "$d"; echo claude-sandbox > "$d/engine"
+    if [ "$2" = live ]; then sleep 120 & CL_PID=$!; pid=$CL_PID; st="$(sed 's/^.*) //' "/proc/$pid/stat" | cut -d' ' -f20)"
+    else pid=999999; st=1; fi
+    printf '%s\n%s\n' "$pid" "$st" > "$d/claude.pid"
+    shift 2; printf '%s\n' "$@" > "$d/stream.jsonl"; echo 'chargehand-sandbox: stopped here' > "$d/stderr.log"
+}
+after_each() { if [ -n "$CL_PID" ]; then kill "$CL_PID" 2>/dev/null; wait "$CL_PID" 2>/dev/null; CL_PID=; fi; }
+CL_INIT='{"type":"system","subtype":"init","session_id":"11111111-2222-3333-4444-555555555555"}'
+test_claude_success_result_is_exit_0() {
+    write_config '{}'
+    claude_brief 09c dead "$CL_INIT" '{"type":"assistant","message":{"content":[]}}' '{"type":"result","subtype":"success","is_error":false,"result":"All items done.","num_turns":12}'
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "says so" "$out" "09c IDLE: result=success (12 turns)"
+    assert_eq "session id recorded from init" "$(cat "$HARNESS_STATE_DIR/demo/briefs/09c/sid")" "11111111-2222-3333-4444-555555555555"
+}
+test_claude_error_result_is_exit_9() {
+    claude_brief 09c dead "$CL_INIT" '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 500 overloaded"}'
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "with its text" "$out" "API Error: 500 overloaded"
+    claude_brief 09d dead '{"type":"result","subtype":"success","is_error":true,"result":"usage limit reached"}'
+    watch 09d >/dev/null; assert_eq "success subtype with is_error is 9 too" "$?" "9"
+}
+test_claude_tool_calls_as_text_is_exit_9() {
+    claude_brief 09c dead '{"type":"result","subtype":"success","is_error":false,"result":"Next: <tool_call>{\"name\":\"bash\"}</tool_call>"}'
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "names it" "$out" "tool calls written as text"
+}
+test_claude_run_gone_without_result_is_exit_9() {
+    claude_brief 09c dead "$CL_INIT" '{"type":"assistant","message":{"content":[]}}'
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says so" "$out" "gone with no result event"
+    assert_contains "stderr tail" "$out" "stopped here"
+}
+test_claude_rate_limit_is_exit_9_once() {
+    claude_brief 09c live "$CL_INIT" '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour"}}' \
+        '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1790000000}}'
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says which" "$out" '"event":"rate_limit"'
+    assert_contains "and the limit" "$out" "five_hour"
+    watch 09c >/dev/null; assert_eq "reported once: then still running" "$?" "1"
+}
+test_claude_authentication_error_is_exit_9() {
+    claude_brief 09c live "$CL_INIT" '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Invalid API key · Please run /login"}]}}'
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "message in the report" "$out" "Please run /login"
+}
+test_claude_stall_is_exit_7() {
+    claude_brief 09c live "$CL_INIT"
+    touch -d '20 minutes ago' "$HARNESS_STATE_DIR/demo/briefs/09c/stream.jsonl"
+    out="$(watch 09c)"; assert_eq "exit 7" "$?" "7"; assert_contains "says so" "$out" "09c STALLED: no new stream line for 20 min"
+    touch "$HARNESS_STATE_DIR/demo/briefs/09c/stream.jsonl"
+    watch 09c >/dev/null; assert_eq "fresh line: running" "$?" "1"
+}
+test_claude_resumed_run_ignores_the_previous_stream() {
+    claude_brief 09c live '{"type":"system","subtype":"init","session_id":"99999999-2222-3333-4444-555555555555"}'
+    d="$HARNESS_STATE_DIR/demo/briefs/09c"
+    printf '%s\n' "$CL_INIT" '{"type":"result","subtype":"success","is_error":false,"result":"done"}' > "$d/stream.jsonl.prev1"
+    out="$(watch 09c)"; assert_eq "the new run is still going" "$?" "1"
+    assert_eq "new session id recorded" "$(cat "$d/sid")" "99999999-2222-3333-4444-555555555555"
+}
+test_claude_brief_needs_its_run_files() {
+    mkdir -p "$HARNESS_STATE_DIR/demo/briefs/09c"; echo claude-sandbox > "$HARNESS_STATE_DIR/demo/briefs/09c/engine"
+    out="$(watch 09c 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says which" "$out" "no sandbox-Claude run for brief 09c"
+}
 run_tests

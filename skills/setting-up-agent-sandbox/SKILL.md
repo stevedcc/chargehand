@@ -57,6 +57,36 @@ owner repo <--fetch-- agent clone   (git fetch with upload-pack only: no hooks, 
 **Re-run step 2 and 4 after any change** (the launcher's verify exit codes, lock and timeout, and `verify_timeout_min` in a project's config, only reach the agent after step 2) to `sandbox.sh`, `implementer/` or a project config:
 agents only see the root-owned installed copies.
 
+## Claude Code as the implementer (sandbox-Claude engine)
+Briefs can be implemented by Claude Code run headless (`claude -p`) as the agent user, inside the
+same bubblewrap sandbox, on the agent user's own Claude subscription login. It is off until
+config.json has a `"claude_code"` object (`{}` takes the defaults; keys, `~` meaning the agent's
+home: `bin` `~/.local/bin/claude`, `install_dir` `~/.local/share/claude`, `config_dir`
+`~/.claude`, `config_file` `~/.claude.json`, `""` to not bind it).
+1. Add `"claude_code": {}` to config.json, then the owner re-runs setup (step 2). It renders the
+   Claude settings into each project's env, adds the launcher form `--claude --project <p> --tag *`
+   to the sudoers rule (the launcher refuses anything but `--claude --project <p> --tag <tag>
+   --model <model> [--resume <uuid>]`), creates the exchange folder (`<mirror's folder>/exchange/<p>`,
+   or the project's `exchange` key; the owner's, read-only to the agent) and installs
+   `sandbox-claude-rules.md` beside `rules.md`.
+2. First time only, as the agent user (setup prints these; never with the owner's login):
+   `sudo -iu <agent>`, `curl -fsSL https://claude.ai/install.sh | bash`,
+   `~/.local/bin/claude auth login` (open the URL it prints, sign in with the subscription for the
+   agents), `~/.local/bin/claude auth status --text`, `exit`.
+3. Self-test (step 4): with `claude_code` set it adds a `Claude Code:` section, and both lines must
+   say ok: `claude binary` (runs `--version` inside the sandbox) and `claude logged in`
+   (`claude auth status --json` reports `"loggedIn": true`).
+
+**The boundary:** the run sees what OpenCode's server sees, plus the agent user's Claude Code
+install (read-only), its `~/.claude` and `~/.claude.json` (read-write: credentials, token
+refresh, session transcripts for `--resume`) and the brief's exchange folder (read-only). So the
+agent can read its own Claude credentials, as an OpenCode agent can read its providers' logins;
+nothing of the owner's is mounted, the owner's `~/.claude` included. Permission checks are
+skipped (`--dangerously-skip-permissions`): bubblewrap and the agent user are the boundary, as for
+OpenCode. No MCP servers (`--strict-mcp-config`, empty config); `DISABLE_AUTOUPDATER=1` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. OpenCode's server never gets the Claude mounts.
+Updating Claude Code: as the agent user, `~/.local/bin/claude update`, then the self-test.
+
 ## Updating OpenCode
 The owner runs `bash <plugin>/skills/setting-up-agent-sandbox/scripts/update-opencode.sh --project <name>`
 (it asks for their sudo password for the upgrade; give it ready to paste, never run it yourself).

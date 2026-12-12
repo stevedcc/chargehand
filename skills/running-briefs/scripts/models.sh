@@ -19,6 +19,9 @@ done
 [ -n "$project" ] || die "--project is required"
 eff="$(models_effective "$project" "${roles[@]}")"
 models_render "$eff" $paid
+if jq -e '(.implementer // [])[0] // "" | startswith("claude-sandbox/")' <<<"$eff" >/dev/null; then
+    echo "Engine: the implementer is Claude Code in the sandbox ($(jq -r '.implementer[0]' <<<"$eff")): launch with start-sandbox-claude-brief.sh, not start-brief.sh"
+fi
 problems="$(models_check "$eff" "$(bash "$HARNESS_ROOT/skills/configuring-chargehand/scripts/check-config.sh" --families)")"
 if [ -n "$problems" ]; then
     echo; echo "Problems:"; sed 's/^/  /' <<<"$problems"; exit 3

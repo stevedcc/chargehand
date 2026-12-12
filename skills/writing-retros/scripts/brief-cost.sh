@@ -4,6 +4,8 @@
 # brief's worktree), groups it by provider and model, and prices each group with that
 # subscription's "pricing" in models.json: metered (OpenCode's reported cost against the model's
 # monthly limit), per token kind, or one blended rate.
+# A sandbox-Claude brief is costed from its runs' result events instead (exit 3 when none has cost
+# or usage).
 # Usage: brief-cost.sh --project <name> --tag <tag>
 # Prints a table and writes cost.json in the brief's state folder.
 set -euo pipefail
@@ -15,11 +17,45 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
         --tag) tag="$2"; shift 2 ;;
-        -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
-dir="$(brief_dir "$project" "$tag")"; [ -s "$dir/sid" ] || die "no session for brief $tag ($dir/sid)"
+dir="$(brief_dir "$project" "$tag")"
+# A sandbox-Claude brief: no server sessions; its runs' result events carry usage and the CLI's
+# own API-equivalent cost (total_cost_usd), per model in modelUsage when present. A subscription
+# is not billed that amount: it is shown as such, and total_usd stays null.
+if [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ]; then
+    shopt -s nullglob; streams=("$dir/stream.jsonl" "$dir"/stream.jsonl.prev*); shopt -u nullglob
+    model="$(cat "$dir/model.txt" 2>/dev/null || echo claude-sandbox/unknown)"
+    cat "${streams[@]}" 2>/dev/null | jq -cR 'fromjson? // empty | select(.type == "result")' \
+    | jq -s --arg model "${model#claude-sandbox/}" '
+        def sum(f): map(f) | add // 0;
+        def r2: if . == null then null else (. * 100 | round) / 100 end;
+        map(select(.total_cost_usd != null or .usage != null or .modelUsage != null)) as $r
+        | ($r | map(if (.modelUsage // {}) != {} then
+              (.modelUsage | to_entries[] | {model: .key, input: (.value.inputTokens // 0), output: (.value.outputTokens // 0),
+                  cache_read: (.value.cacheReadInputTokens // 0), cache_write: (.value.cacheCreationInputTokens // 0), cost: .value.costUSD})
+            else {model: $model, input: (.usage.input_tokens // 0), output: (.usage.output_tokens // 0),
+                  cache_read: (.usage.cache_read_input_tokens // 0), cache_write: (.usage.cache_creation_input_tokens // 0), cost: .total_cost_usd} end)) as $u
+        | {engine: "claude-sandbox", runs: ($r | length),
+           lines: ($u | group_by(.model) | map({provider: "claude-sandbox", model: .[0].model, sessions: length,
+                input: sum(.input), output: sum(.output), cache_read: sum(.cache_read), cache_write: sum(.cache_write),
+                form: "subscription (API-equivalent shown)",
+                api_equivalent_usd: (if any(.[]; .cost == null) then null else (sum(.cost) | r2) end), usd: null})),
+           api_equivalent_usd: ($r | if length == 0 or any(.[]; .total_cost_usd == null) then null else (sum(.total_cost_usd) | r2) end),
+           total_usd: null}' > "$dir/cost.json"
+    if [ "$(jq .runs "$dir/cost.json")" -eq 0 ]; then
+        echo "chargehand: brief $tag has no result event with cost or usage (${#streams[@]} stream file(s)): its cost cannot be measured" >&2
+        exit 3
+    fi
+    jq -r '(.lines[] | "\(.provider)/\(.model)\t\(.sessions) runs\t"
+              + "\(((.input + .output + .cache_read + .cache_write) / 1e4 | round) / 100) M tokens\t\(.form)\t"
+              + (if .api_equivalent_usd == null then "-" else "$\(.api_equivalent_usd)" end)),
+           "Total (API-equivalent, not billed on a subscription)\t\t\t\t" + (if .api_equivalent_usd == null then "-" else "$\(.api_equivalent_usd)" end)' "$dir/cost.json"
+    exit 0
+fi
+[ -s "$dir/sid" ] || die "no session for brief $tag ($dir/sid)"
 # A resumed brief (resume after a quota stop) keeps its earlier sessions in sid.prev*, a launch
 # whose message failed in sid.failed-*; all count.
 # The session list easily exceeds the 128 KB argument limit, so it goes to jq on stdin.

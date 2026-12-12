@@ -190,4 +190,26 @@ test_launch_message_marks_pay_per_use_models() {
     out="$(HARNESS_TODAY=2026-10-10 models_render "$(models_effective p)" --allow-paid)"
     assert_contains "allowed for this brief" "$out" '`api/big-1` (pay-per-use, allowed by the owner for this brief)'
 }
+# The sandbox-Claude engine in the implementer role.
+test_claude_sandbox_implementer_is_printed_and_valid() {
+    write_models "$MODELS"; write_project p '{"roles": {"implementer": ["claude-sandbox/opus"]}}'
+    out="$(HARNESS_TODAY=2026-10-10 script --project p)"; rc=$?
+    assert_eq "exit 0" "$rc" "0"
+    assert_contains "implementer line" "$out" '`claude-sandbox/opus`'
+    assert_contains "names the engine and its script" "$out" "start-sandbox-claude-brief.sh"
+    assert_eq "picked for the claude engine" "$(HARNESS_TODAY=2026-10-10 models_claude_pick "$(models_effective p)")" "claude-sandbox/opus"
+}
+test_claude_sandbox_only_implements() {
+    write_models "$MODELS"; write_project p '{}'
+    out="$(HARNESS_TODAY=2026-10-10 script --project p --role task_review=claude-sandbox/opus)"
+    assert_eq "exit 3" "$?" "3"; assert_contains "says why" "$out" "role task_review: claude-sandbox/opus: the claude-sandbox engine only implements"
+}
+test_claude_sandbox_reviewer_family_and_model_name() {
+    write_models '{"subscriptions": {"an": {}, "go": {}}, "roles": {"implementer": ["claude-sandbox/opus"], "task_review": ["an/claude-sonnet-4"], "final_review": ["go/deepseek-v4-pro"], "low_level": ["go/x-1"]}}'
+    write_project p '{}'
+    out="$(HARNESS_TODAY=2026-10-10 models_check "$(models_effective p)" '{}')"
+    assert_contains "a Claude reviewer is the same family" "$out" "role task_review: an/claude-sonnet-4 is the same model family as the implementer"
+    out="$(HARNESS_TODAY=2026-10-10 models_check "$(models_effective p 'implementer=claude-sandbox/op$us')" '{}')"
+    assert_contains "a model name --model would not take" "$out" "not a model name"
+}
 run_tests

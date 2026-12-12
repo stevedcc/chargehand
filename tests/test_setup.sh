@@ -35,4 +35,16 @@ test_setup_never_hands_the_owners_credentials_to_the_agent() {
     assert_contains "owner copy goes through the stripper" "$(grep -n 'strip_provider_secrets' "$SETUP")" 'strip_provider_secrets "$work/owner.json" > "$work/base.json"'
     assert_not_contains "no direct copy as the base" "$(grep -n 'opencode.json" > "$work/base.json"' "$SETUP")" "OWNER_HOME"
 }
+test_exchange_folder_is_the_owners_and_read_only_to_the_agent() {
+    line="$(grep -n 'install -d .*"$exchange"' "$SETUP")"
+    assert_contains "owned by the owner" "$line" '-o "$OWNER" -g "$OWNER"'
+    assert_contains "readable, not writable, by others" "$line" '-m 0755'
+}
+test_setup_installs_the_claude_addendum_and_says_how_to_log_in() {
+    assert_contains "addendum rendered into the share" "$(cat "$SETUP")" 'render_rules "$HARNESS_ROOT/implementer/sandbox-claude-rules.md" "$SHARE/rules.md"'
+    assert_contains "login as the agent, when enabled" "$(sed -n '/if claude_code_enabled; then/,/^fi/p' "$SETUP")" 'auth login'
+}
+test_update_opencode_accepts_the_claude_section() {
+    assert_contains "header allowed" "$(grep -n '^hdr=' "$HARNESS_ROOT/skills/setting-up-agent-sandbox/scripts/update-opencode.sh")" "Claude Code"
+}
 run_tests

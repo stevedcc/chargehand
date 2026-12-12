@@ -86,6 +86,9 @@ mapfile -t tool_dirs < <(jq -r '(.toolchain.ro // []) + (.toolchain.rw // []) | 
 
 # A subscription at its "max_busy_sessions" (e.g. Z.ai's 5-hour window) passes to the next model.
 if [ "$dry" -eq 1 ]; then impl="$(jq -r '.implementer[0]' <<<"$eff")"; else impl="$(models_pick "$eff" implementer $paid)"; fi
+case "$impl" in "$CLAUDE_ENGINE"/*)
+    die "the implementer $impl is Claude Code in the sandbox: launch with start-sandbox-claude-brief.sh (or pass --role implementer=<provider/model> for an OpenCode session)" ;;
+esac
 [ "$dry" -eq 1 ] || echo "chargehand: implementer model: $impl" >&2
 # The session starts in the project's agent clone: without a location the server uses its own
 # working directory, the first project it mounted, whatever project this is.

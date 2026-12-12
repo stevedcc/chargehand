@@ -84,6 +84,28 @@ records_dir() {
     printf '%s\n' "$d"
 }
 
+# exchange_dir PROJECT_FILE NAME: the agent-readable folder the owner hands launch files across
+# in (the sandbox-Claude engine's prompt.md and system.md, one subfolder per brief tag). The
+# project's "exchange" key, or <the mirror's folder>/exchange/<name>: owned by the owner, readable
+# by the agent, never writable by it. Setup creates it; the launcher reads it.
+exchange_dir() {
+    local v
+    v="$(jq -r '.exchange // empty' "$1")"
+    [ -n "$v" ] || v="$(dirname "$(jq -r '.mirror // empty' "$1")")/exchange/$2"
+    expand_home "$v"
+}
+
+# claude_code_enabled: whether config.json has a "claude_code" object (the sandbox-Claude engine:
+# Claude Code run headless as the agent user). Off unless configured: setup then renders no
+# Claude settings, no sudoers form and no self-test lines for it.
+claude_code_enabled() { jq -e '.claude_code | type == "object"' "$HARNESS_CONFIG_DIR/config.json" >/dev/null 2>&1; }
+
+# claude_code_get KEY DEFAULT: a key of config.json's "claude_code" object (a leading ~ stays: it
+# means the agent's home, and the launcher expands it there).
+claude_code_get() {
+    jq -r --arg k "$1" --arg d "$2" '(.claude_code // {})[$k] // $d | tostring' "$HARNESS_CONFIG_DIR/config.json"
+}
+
 forbidden_tools() { jq -r '(.forbidden_tools // [])[]' "$HARNESS_CONFIG_DIR/config.json" 2>/dev/null || true; }
 
 # agent_text: filter for anything agent-authored before it reaches the orchestrator's screen

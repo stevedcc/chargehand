@@ -182,4 +182,9 @@ test_a_brief_on_the_target_gets_a_branch_at_launch() {
     bash "$SCRIPT" --project demo --tag 07b --brief docs/briefs/07b.md >/dev/null 2>&1
     assert_eq "branch created at the target and pushed" "$(g -C "$TEST_TMP/mirror.git" show -s --format=%s brief/07b 2>&1)" "brief 07b on main"
 }
+test_a_claude_sandbox_implementer_is_refused_here() {
+    start_api; setup_project
+    out="$(bash "$SCRIPT" --project demo --tag 07a --brief docs/briefs/07a.md --role implementer=claude-sandbox/opus --dry-run 2>&1)"
+    assert_eq "exit 2" "$?" "2"; assert_contains "points to the right script" "$out" "launch with start-sandbox-claude-brief.sh"
+}
 run_tests

@@ -1,0 +1,102 @@
+. "$(dirname "$0")/lib.sh"
+SCRIPT="$HARNESS_ROOT/skills/running-briefs/scripts/start-sandbox-claude-brief.sh"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+MODELS='{"subscriptions": {"go": {}, "km": {}},
+         "roles": {"implementer": ["claude-sandbox/opus"], "task_review": ["km/kimi-for-coding"],
+                   "final_review": ["go/deepseek-v4-pro"], "low_level": ["go/mimo-v2.6-flash"]}}'
+SID=11111111-2222-3333-4444-555555555555
+g() { git -c init.defaultBranch=main "$@"; }
+# The owner's repo with the brief on brief/07a; sudo and the launcher are fakes: sudo drops
+# "-n -u <user>" and runs the rest, the launcher records its arguments and plays $FAKE_STREAM.
+setup_project() {
+    g init -q "$HOME/repo"; g -C "$HOME/repo" commit -q --allow-empty -m base
+    g -C "$HOME/repo" switch -q -c brief/07a; mkdir -p "$HOME/repo/docs"; echo "# Brief" > "$HOME/repo/docs/07a.md"
+    g -C "$HOME/repo" add docs; g -C "$HOME/repo" commit -q -m "brief 07a"; g -C "$HOME/repo" switch -q main
+    mkdir -p "$TEST_TMP/exchange" "$TEST_TMP/bin"
+    write_project demo "{\"owner_worktree\": \"~/repo\", \"target_branch\": \"main\", \"agent_clone\": \"/srv/a/demo\",
+      \"mirror\": \"/srv/a/up/demo.git\", \"exchange\": \"$TEST_TMP/exchange\"}"
+    write_models "$MODELS"
+    write_config "{\"agent_user\": \"agentx\", \"launcher\": \"$TEST_TMP/launcher\", \"server_password\": {\"env\": \"NOPE\"}, \"forbidden_tools\": [\"tswap\"]}"
+    cat > "$TEST_TMP/bin/sudo" <<'XEOF'
+#!/usr/bin/env bash
+[ "$1" = -n ] && [ "$2" = -u ] || exit 99
+echo "$3" > "$FAKE_DIR/sudo.user"; shift 3; exec "$@"
+XEOF
+    cat > "$TEST_TMP/launcher" <<'XEOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$FAKE_DIR/launcher.args"; echo -- >> "$FAKE_DIR/launcher.args"
+cat "$FAKE_STREAM"; sleep "${FAKE_SLEEP:-0}"
+XEOF
+    chmod +x "$TEST_TMP/bin/sudo" "$TEST_TMP/launcher"
+    printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}" '{"type":"assistant"}' > "$TEST_TMP/stream"
+}
+start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT=5 \
+          CHARGEHAND_SHARE=/usr/local/share/chargehand bash "$SCRIPT" --project demo --tag 07a --brief docs/07a.md --no-push "$@"; }
+D() { echo "$HARNESS_STATE_DIR/demo/briefs/07a"; }
+
+test_launch_writes_files_records_pid_and_session() {
+    setup_project
+    out="$(FAKE_SLEEP=3 start --extra "Owner note." 2>"$TEST_TMP/err")"
+    assert_eq "exit 0" "$?" "0"
+    assert_eq "prints the session id" "$out" "$SID"
+    assert_eq "sid recorded" "$(cat "$(D)/sid")" "$SID"
+    assert_eq "engine marker" "$(cat "$(D)/engine")" "claude-sandbox"
+    assert_eq "launcher form" "$(head -9 "$TEST_TMP/launcher.args" | tr '\n' ' ')" "--claude --project demo --tag 07a --model opus -- "
+    assert_eq "as the agent user" "$(cat "$TEST_TMP/sudo.user")" "agentx"
+    p="$TEST_TMP/exchange/07a/prompt.md"
+    assert_contains "prompt names the brief" "$(cat "$p")" '`docs/07a.md`'
+    assert_contains "prompt pins the model" "$(cat "$p")" '`claude-sandbox/opus`'
+    assert_contains "prompt names the reviewers" "$(cat "$p")" '`km/kimi-for-coding`'
+    assert_contains "extra text" "$(cat "$p")" "Owner note."
+    for ph in TAG BRIEF TARGET E2E MODELS EXTRA PREVIOUS; do assert_not_contains "no {$ph} left" "$(cat "$p")" "{$ph}"; done
+    s="$(cat "$TEST_TMP/exchange/07a/system.md")"
+    assert_contains "system: the Claude addendum" "$s" "Harness rules for Claude Code implementers in the sandbox"
+    assert_contains "system: the harness rules" "$s" "# Harness rules for implementers"
+    assert_contains "system: installed rules path" "$s" '`/usr/local/share/chargehand/rules.md`'
+    assert_contains "system: forbidden tools" "$s" '`tswap`'
+    assert_eq "readable by the agent" "$(stat -c %a "$p")" "644"
+    assert_eq "launch.txt is the prompt" "$(cat "$(D)/launch.txt")" "$(cat "$p")"
+    { read -r pid; read -r st; } < "$(D)/claude.pid"
+    assert_eq "pid file mode 600" "$(stat -c %a "$(D)/claude.pid")" "600"
+    assert_eq "start time of that pid" "$st" "$(sed 's/^.*) //' "/proc/$pid/stat" | cut -d' ' -f20)"
+    assert_contains "detached: own session" "$(ps -o sid= -p "$pid" | tr -d ' ')" "$pid"
+    assert_contains "stream captured" "$(cat "$(D)/stream.jsonl")" '"type":"assistant"'
+    wait_gone "$pid"
+}
+wait_gone() { for _ in $(seq 50); do [ -e "/proc/$1" ] || return 0; sleep 0.1; done; }
+test_relaunch_refused_and_resume_rotates_the_run() {
+    setup_project
+    start >/dev/null 2>&1
+    out="$(start 2>&1)"; assert_eq "relaunch refused" "$?" "2"; assert_contains "points to resume" "$out" "--resume"
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-3333-4444-555555555555"}' > "$TEST_TMP/stream"
+    out="$(start --resume --extra "Fix finding 1." 2>/dev/null)"
+    assert_eq "new session id" "$out" "99999999-2222-3333-4444-555555555555"
+    assert_eq "previous stream kept" "$(head -1 "$(D)/stream.jsonl.prev1" | jq -r .session_id)" "$SID"
+    assert_eq "previous sid kept" "$(cat "$(D)/sid.prev1")" "$SID"
+    assert_eq "resume form" "$(sed -n '/^--$/,$p' "$TEST_TMP/launcher.args" | sed 1d | head -10 | tr '\n' ' ')" \
+        "--claude --project demo --tag 07a --model opus --resume $SID -- "
+    assert_contains "resume prompt" "$(cat "$TEST_TMP/exchange/07a/prompt.md")" "previous run ($SID)"
+    assert_contains "findings passed" "$(cat "$TEST_TMP/exchange/07a/prompt.md")" "Fix finding 1."
+}
+test_resume_refused_while_the_run_lives() {
+    setup_project
+    FAKE_SLEEP=5 start >/dev/null 2>&1
+    out="$(start --resume 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says so" "$out" "still going"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; kill "$pid" 2>/dev/null; wait_gone "$pid"
+}
+test_a_run_that_dies_before_init_is_reported() {
+    setup_project; echo 'not json' > "$TEST_TMP/stream"
+    out="$(start 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says so" "$out" "ended before its init event"
+    assert_eq "no sid" "$(cat "$(D)/sid" 2>/dev/null)" ""
+}
+test_needs_a_claude_sandbox_implementer_and_the_exchange_folder() {
+    setup_project
+    write_models "$(jq '.roles.implementer = ["go/mimo-v2.6-pro"]' <<<"$MODELS")"
+    out="$(start --dry-run 2>&1)"; assert_eq "no claude-sandbox model: exit 2" "$?" "2"; assert_contains "says so" "$out" "names no claude-sandbox"
+    out="$(start --dry-run --role implementer=claude-sandbox/sonnet 2>&1)"; assert_eq "per-brief role works" "$?" "0"
+    assert_contains "command" "$out" "--model sonnet"
+    rm -rf "$TEST_TMP/exchange"
+    out="$(start --role implementer=claude-sandbox/sonnet 2>&1)"; assert_eq "no exchange folder: exit 2" "$?" "2"
+    assert_contains "says setup" "$out" "re-run setup-agent-user.sh"
+}
+run_tests

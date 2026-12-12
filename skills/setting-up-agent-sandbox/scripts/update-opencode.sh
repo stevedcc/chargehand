@@ -101,11 +101,11 @@ else echo "OpenCode upgraded: $before -> $after"; fi
 
 # 4. The sandbox must still hold before the server goes down: a FAIL line is a broken boundary.
 st="$(sudo -n -u "$agent" "$launcher" --selftest --project "$project" 2>&1)"; rc=$?
-# The launcher prints its section headers (sandbox.sh's SELFTEST: exactly these five) and indented
+# The launcher prints its section headers (sandbox.sh's SELFTEST: exactly these six) and indented
 # "ok" or "FAIL" lines. An ok line is "ok" alone or "ok " and more ("okay ..." is not); at least
 # one must come, and any other line (a FAIL, "ERROR:", a stray message) stops it.
 okre='^ *ok( |$)'
-hdr='^(Must be blocked|Must work|Harness files|Project|Verify output filter):$'
+hdr='^(Must be blocked|Must work|Harness files|Claude Code|Project|Verify output filter):$'
 bad="$(grep -v -E -e "$okre" -e "$hdr" -e '^$' <<<"$st")"; oks="$(grep -c -E "$okre" <<<"$st")"
 if [ "$rc" -ne 0 ] || [ -n "$bad" ] || [ "$oks" -eq 0 ]; then
     [ -z "$bad" ] || agent_text <<<"$bad"

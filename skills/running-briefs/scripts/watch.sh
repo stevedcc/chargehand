@@ -11,6 +11,10 @@
 #   9 the brief's own session ended in an error (provider 402/quota/auth ...) or went idle with
 #     an outcome that is not a success, or with a final message holding tool calls written as
 #     text ("<tool_call>"): never verify; show the message
+# A sandbox-Claude brief (its state folder's "engine" file says claude-sandbox) is watched from its
+# stream.jsonl and claude.pid, not the server: 0 a final result event that is a success; 9 a result
+# that is an error, the run gone with no result, or a rate-limit or authentication error event
+# (each reported once); 7 no new stream line for M minutes while the run lives.
 set -uo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
@@ -33,10 +37,17 @@ max="${WATCH_MAX_SECONDS:-$((max_min * 60))}"
 stall="${WATCH_STALL_SECONDS:-$((stall_min * 60))}"
 declare -A root dirs lastupd childnew blind foreign
 msglimit="${WATCH_MESSAGE_LIMIT:-50}"
+octags=() cltags=()
 for tag in "${tags[@]}"; do
     d="$(brief_dir "$project" "$tag")" || exit 2
-    [ -s "$d/sid" ] || die "no session for brief $tag ($d/sid)"
-    root[$tag]="$(<"$d/sid")"; dirs[$tag]="$d"
+    dirs[$tag]="$d"
+    if [ "$(cat "$d/engine" 2>/dev/null)" = claude-sandbox ]; then
+        [ -f "$d/stream.jsonl" ] && [ -f "$d/claude.pid" ] || die "no sandbox-Claude run for brief $tag ($d/stream.jsonl, claude.pid)"
+        cltags+=("$tag")
+    else
+        [ -s "$d/sid" ] || die "no session for brief $tag ($d/sid)"
+        root[$tag]="$(<"$d/sid")"; octags+=("$tag")
+    fi
 done
 
 # Wrapper-form API calls queue on one lock: never wait longer for it than a poll takes.
@@ -56,7 +67,58 @@ trap cleanup EXIT
 start=$(date +%s); misses=0 lockmisses=0 trunc_said=; trunc_file="${dirs[${tags[0]}]}/session-list.err"
 say() { echo "[$(( ($(date +%s) - start) / 60 )) min] $*" | agent_text; }   # messages quote agent text
 
+# check_claude TAG: one look at a sandbox-Claude brief; exits when something needs the orchestrator.
+# Lines are parsed one by one (fromjson?), so a line still being written is skipped, not fatal.
+check_claude() {
+    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res pid st alive=0 age
+    if [ ! -s "$d/sid" ]; then
+        s="$(jq -rR 'fromjson? // empty | select(.type == "system" and .subtype == "init") | .session_id // empty' "$f" 2>/dev/null | head -1)"
+        if [[ "$s" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then printf '%s\n' "$s" > "$d/sid"; fi
+    fi
+    # Rate-limit and authentication errors: a rejected rate_limit_event, an assistant message that
+    # carries an error, an API retry because of authentication or billing. Each once (keyed by the
+    # line), with its message.
+    while IFS= read -r ev; do
+        [ -n "$ev" ] || continue
+        key="claude:$(printf '%s' "$ev" | sha1sum | cut -c1-20)"
+        if ! grep -qxF "$key" "$d/seen-errors" 2>/dev/null; then
+            echo "$key" >> "$d/seen-errors"
+            say "$tag BRIEF SESSION ERROR: $ev"; exit 9
+        fi
+    done < <(jq -cR 'fromjson? // empty
+        | if .type == "rate_limit_event" and ((.rate_limit_info.status // "") == "rejected") then
+              {event: "rate_limit", status: .rate_limit_info.status, type: .rate_limit_info.rateLimitType, resets_at: .rate_limit_info.resetsAt}
+          elif .type == "assistant" and (.error // null) != null then
+              {event: "assistant error", error: .error, message: ([.message.content[]? | select(.type == "text") | .text] | join(" ") | .[0:400])}
+          elif .type == "system" and .subtype == "api_retry" and ((.error // "") | tostring | test("auth|billing"; "i")) then
+              {event: "api retry", error: .error, status: .error_status, attempt}
+          else empty end' "$f" 2>/dev/null)
+    res="$(jq -cR 'fromjson? // empty | select(.type == "result")' "$f" 2>/dev/null | tail -1)"
+    if [ -n "$res" ]; then
+        if jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null; then
+            # The <tool_call>-as-text failure applies to any model that writes its calls as text.
+            if jq -r '.result // "" | tostring' <<<"$res" | grep -qF '<tool_call>'; then
+                say "$tag BRIEF SESSION ERROR (result success): final message holds tool calls written as text; resume the session to continue with real tool calls"; exit 9
+            fi
+            say "$tag IDLE: result=success ($(jq -r '"\(.num_turns // "?") turns"' <<<"$res"))"; exit 0
+        fi
+        say "$tag BRIEF SESSION ERROR: result $(jq -c '{subtype, is_error, result: ((.result // "") | tostring | .[0:400]), errors}' <<<"$res")"; exit 9
+    fi
+    if [ -f "$d/claude.pid" ] && { read -r pid; read -r st; } < "$d/claude.pid" && [[ "$pid" =~ ^[0-9]+$ ]] \
+            && [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ]; then alive=1; fi
+    if [ "$alive" -eq 0 ]; then
+        say "$tag BRIEF SESSION ERROR: the run is gone with no result event; stderr.log: $(tail -3 "$d/stderr.log" 2>/dev/null | tr '\n' ' ')"; exit 9
+    fi
+    age=$(( $(date +%s) - $(stat -c %Y "$f") ))
+    if [ "$age" -ge "$stall" ]; then say "$tag STALLED: no new stream line for $(( age / 60 )) min"; exit 7; fi
+}
+
 while :; do
+    for tag in "${cltags[@]}"; do check_claude "$tag"; done
+    if [ "${#octags[@]}" -eq 0 ]; then
+        if [ $(( $(date +%s) - start )) -ge "$max" ]; then say "TIMEOUT"; exit 1; fi
+        sleep "$poll"; continue
+    fi
     all="$(oc_sessions 2>"$trunc_file")" && listrc=0 || listrc=$?
     if [ -s "$trunc_file" ] && [ -z "$trunc_said" ]; then trunc_said=1; say "$(head -1 "$trunc_file")"; fi
     if [ "$listrc" -eq 75 ]; then
@@ -76,7 +138,7 @@ while :; do
     fi
     misses=0
     # Permission requests are server-wide: only those from the watched trees stop the watcher.
-    watched="$(for tag in "${tags[@]}"; do jq -r --arg r "${root[$tag]}" '.data as $d
+    watched="$(for tag in "${octags[@]}"; do jq -r --arg r "${root[$tag]}" '.data as $d
         | def kids($id): $d[] | select(.parentID == $id) | .id, kids(.id);
         $r, kids($r)' <<<"$all"; done | jq -R . | jq -sc .)"
     allperms="$(oc_api GET /api/permission/request 2>/dev/null | jq -c '[(.data // [])[] | {id, sessionID, action, resources}]')"
@@ -88,7 +150,7 @@ while :; do
         if [ -z "${foreign[$fid]:-}" ]; then foreign[$fid]=1; say "permission request from a session outside these briefs (not for this watcher, not stopping): $f"; fi
     done < <(jq -c --argjson w "$watched" '.[]? | select(.sessionID != null and (.sessionID as $s | $w | index($s) | not))' <<<"${allperms:-[]}")
     now=$(date +%s)
-    for tag in "${tags[@]}"; do
+    for tag in "${octags[@]}"; do
         r="${root[$tag]}"; newest=0; rootok=0; why="the brief's session is not on the server"
         mapfile -t tree < <(jq -r --arg r "$r" '.data as $d
             | def kids($id): $d[] | select(.parentID == $id) | .id, kids(.id);
