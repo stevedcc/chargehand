@@ -82,9 +82,12 @@ if [ -s "$dir/sid" ]; then
     n=1; while [ -e "$dir/sid.prev$n" ]; do n=$((n + 1)); done; mv "$dir/sid" "$dir/sid.prev$n"
 fi
 git -C "$repo" push -q agent-upstream "+$branch:refs/heads/$branch"
-req="$(jq -n --arg t "Review $tag${arm:+ ($arm)}" --arg p "${model%%/*}" --arg m "${model#*/}" \
+# In the project's agent clone (the server's own directory is the first project it mounted).
+clone="$(project_get "$project" agent_clone)"
+oc_require_project_mounted "$project"
+req="$(jq -n --arg t "Review $tag${arm:+ ($arm)}" --arg p "${model%%/*}" --arg m "${model#*/}" --arg d "$clone" \
         --argjson perms "$(render_permissions "$here/../permissions.json")" \
-        '{title: $t, agent: "build", model: {providerID: $p, id: $m}, permissions: $perms}')"
+        '{title: $t, agent: "build", model: {providerID: $p, id: $m}, location: {directory: $d}, permissions: $perms}')"
 printf '%s\n' "$req" > "$dir/session-request.json"
 text="$(<"$prompt")"
 text="${text//\{TAG\}/"$tag"}"; text="${text//\{BRANCH\}/"$branch"}"; text="${text//\{BASE\}/"$base"}"

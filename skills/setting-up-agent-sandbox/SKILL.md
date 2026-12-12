@@ -50,6 +50,9 @@ owner repo <--fetch-- agent clone   (git fetch with upload-pack only: no hooks, 
    the wrapper form it is also in one argument while the script starts again under the wrapper),
    and inhibits suspend while the server runs. Exit 1 means a
    server already answers at `server_url`.
+   The server mounts the projects set up when it starts. **After setting up a new project (or
+   re-running setup for one), restart the server**: until then it has no mount of that project's
+   clone, and `start-brief.sh` and `start-review.sh` refuse to launch for it.
 
 **Re-run step 2 and 4 after any change** (the launcher's verify exit codes, lock and timeout, and `verify_timeout_min` in a project's config, only reach the agent after step 2) to `sandbox.sh`, `implementer/` or a project config:
 agents only see the root-owned installed copies.

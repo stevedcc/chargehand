@@ -28,6 +28,7 @@ test_launch_creates_session_and_state() {
     assert_eq "sid saved" "$(cat "$d/sid")" "ses_new"
     req="$(jq -c . "$d/session-request.json")"
     assert_contains "model pinned" "$req" '"model":{"providerID":"go","id":"mimo-v2.6-pro"}'
+    assert_contains "starts in the project's clone" "$req" "\"location\":{\"directory\":\"$TEST_TMP/clone\"}"
     assert_contains "sudo denied" "$req" '{"action":"shell","resource":"sudo*","effect":"deny"}'
     assert_contains "forbidden tool denied" "$req" '{"action":"shell","resource":"kubectl*","effect":"deny"}'
     msg="$(cat "$d/launch.txt")"

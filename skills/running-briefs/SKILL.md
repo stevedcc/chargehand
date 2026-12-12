@@ -17,6 +17,13 @@ parent misses a dead subagent.
    committed on `brief/<tag>` in the owner repo, see `writing-briefs`; pushes the target branch
    and `brief/<tag>` first, pins models, sends the launch message, saves the session id). `--help` for the
    rest; `--dry-run` shows the message.
+   Every session `start-brief.sh` and `start-review.sh` create starts in the project's agent clone
+   (`location.directory` in the create request; without it OpenCode uses the server's own
+   directory, the first project it mounted). Both refuse (exit 2) when the server that
+   `start-server.sh` started is older than the project's installed settings
+   (`/etc/chargehand/<p>.env`): the launcher mounts the projects it finds when the server starts,
+   so a project set up (or set up again) later is not mounted as installed. Restart the server
+   (Ctrl-C in its terminal, then `start-server.sh`), then launch again.
 
 ## Resume a dead brief
 A parent session whose provider refuses it (402, quota, authentication) cannot be moved to another
