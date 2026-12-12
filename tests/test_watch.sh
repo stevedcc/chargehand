@@ -35,6 +35,34 @@ test_old_idle_before_a_newer_prompt_is_not_idle() {
     fixture GET /api/session/s1/message "{\"data\": [{\"type\": \"assistant\", \"time\": {\"created\": $(now_ms)}}, {\"type\": \"user\", \"time\": {\"created\": 2}}, {\"type\": \"idle\", \"outcome\": \"succeeded\", \"time\": {\"created\": 1}}]}"
     watch 07a >/dev/null; assert_eq "still running" "$?" "1"
 }
+# Tool calls written as plain text (seen with MiMo): the session goes idle "succeeded" without
+# running them, so the brief did not finish.
+text_reply() {   # text_reply TEXT: s1 idle succeeded after an assistant reply with TEXT, listed oldest-first
+    fixture GET /api/session/s1/message "$(jq -nc --arg t "$1" --argjson n "$(now_ms)" '{data: [
+        {type: "user", time: {created: ($n - 3000)}},
+        {type: "assistant", id: "m_t", time: {created: ($n - 2000)}, content: [{type: "reasoning", text: "thinking"}, {type: "text", text: $t}]},
+        {type: "idle", outcome: "succeeded", time: {created: ($n - 1000)}}]}')"
+}
+test_idle_after_tool_calls_written_as_text_is_exit_9() {
+    healthy; text_reply 'Next I run the tests. <tool_call>{"name": "bash", "arguments": {"command": "make test"}}</tool_call>'
+    out="$(watch 07a)"; assert_eq "exit 9, not 0" "$?" "9"
+    assert_contains "brief session error" "$out" "07a BRIEF SESSION ERROR"
+    assert_contains "names the cause and the step" "$out" "final message holds tool calls written as text; prompt the session to continue with real tool calls"
+    assert_not_contains "never reported as idle" "$out" "07a IDLE"
+}
+test_idle_with_a_normal_final_message_is_exit_0() {
+    healthy; text_reply 'All items done; tests pass.'
+    out="$(watch 07a)"; assert_eq "exit 0" "$?" "0"; assert_contains "idle" "$out" "07a IDLE: outcome=succeeded"
+}
+test_tool_call_text_before_the_last_prompt_does_not_count() {
+    healthy; local n; n=$(now_ms)
+    fixture GET /api/session/s1/message "$(jq -nc --argjson n "$n" '{data: [
+        {type: "assistant", time: {created: ($n - 5000)}, content: [{type: "text", text: "<tool_call>{}</tool_call>"}]},
+        {type: "user", time: {created: ($n - 4000)}},
+        {type: "assistant", time: {created: ($n - 2000)}, content: [{type: "text", text: "Done."}]},
+        {type: "idle", outcome: "succeeded", time: {created: ($n - 1000)}}]}')"
+    watch 07a >/dev/null; assert_eq "exit 0" "$?" "0"
+}
 # Finding 1: the brief's own session can end in a provider error (402, quota, auth).
 root_error_msg() { echo "{\"type\": \"assistant\", \"id\": \"msg_err\", \"time\": {\"created\": $(now_ms)}, \"error\": {\"type\": \"APIError\", \"message\": \"402 insufficient funds\"}}"; }
 test_root_error_without_idle_is_reported() {

@@ -153,3 +153,14 @@ oc_busy_session_ids() {
 oc_newest_first() {
     jq -c 'if (.data | type) == "array" then .data |= sort_by(-(.time.created // 0 | tonumber? // 0)) else . end'
 }
+
+# oc_final_text: the text parts of the newest assistant reply since the last prompt, from a
+# message-list response on stdin (any order), joined by newlines; empty when there is none.
+# An assistant message carries its parts in "content" ({type: "text", text}, "reasoning", "tool"),
+# per OpenCode's Session.Message.Assistant schema (read from the binary, not checked live).
+oc_final_text() {
+    oc_newest_first | jq -r '.data | if type == "array" then . else [] end
+        | (map(.type) | index("user")) as $u | .[0:$u]
+        | map(select(.type == "assistant")) | first // {}
+        | [(.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
+}
