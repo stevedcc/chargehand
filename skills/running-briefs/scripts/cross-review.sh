@@ -110,9 +110,10 @@ send() {
     : > "$d/$2.sending"
     local resp rc=0
     resp="$(oc_api POST "/api/session/${sid[$1]}/prompt" "$d/$2-request.json")" || rc=$?
-    # 22: the server answered with an error; 7: nothing listened. Either way the prompt did not
-    # arrive, so the marker goes. Any other failure (a timeout, a cut connection) keeps it.
-    case "$rc" in 22|7) rm -f "$d/$2.sending" ;; esac
+    # 22: the server answered with an error; 7: nothing listened; 2: a config problem before any
+    # request (or curl failed to start). In each the prompt did not arrive, so the marker goes.
+    # Any other failure (a timeout, a cut connection) keeps it.
+    case "$rc" in 22|7|2) rm -f "$d/$2.sending" ;; esac
     id="$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)"
     [ -n "$id" ] || die "sending the $2 prompt to ${name[$1]} (session ${sid[$1]}) failed"
     printf '%s\n' "$id" > "$d/$2.sent"; rm -f "$d/$2.sending"
@@ -200,7 +201,12 @@ second)
     watch_hint ;;
 collect)
     # A follow-up that reached one reviewer only: collecting now would reprint the first round.
-    n2=0; for d in "$da" "$db"; do [ ! -e "$d/cross2.sent" ] || n2=$((n2 + 1)); done
+    # A kept .sending marker counts as a follow-up that may have gone out: stop as --second would.
+    n2=0; for d in "$da" "$db"; do [ ! -e "$d/cross2.sent" ] && [ ! -e "$d/cross2.sending" ] || n2=$((n2 + 1)); done
+    for d in "$da" "$db"; do
+        [ ! -e "$d/cross2.sending" ] || [ -e "$d/cross2.sent" ] \
+            || die "$(basename "$d"): a follow-up prompt was being sent when the last run stopped (cross2.sending, no cross2.sent): run --second again, which says how to check it, then --collect"
+    done
     [ "$n2" -ne 1 ] || die "the follow-up (--second) reached one reviewer only: run --second again to finish sending it, then --collect"
     if [ -e "$da/cross2.sent" ] && [ -e "$db/cross2.sent" ]; then stage=cross2
     elif [ -e "$da/cross.sent" ] && [ -e "$db/cross.sent" ]; then stage=cross

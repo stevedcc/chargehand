@@ -234,6 +234,13 @@ test_a_send_whose_answer_was_lost_is_not_repeated() {
     assert_contains "says how to check" "$out" "may have arrived: compare the session's last prompt"
     assert_eq "nothing sent" "$(requests | jq -r 'select(.method == "POST") | .path' | wc -l)" "0"
 }
+test_collect_stops_on_a_follow_up_that_may_have_gone_out() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"; cross --collect >/dev/null 2>&1
+    : > "$HARNESS_STATE_DIR/demo/briefs/07a-review/cross2.sending"
+    out="$(cross --collect 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says run --second" "$out" "cross2.sending, no cross2.sent): run --second again"
+}
 test_a_new_tip_starts_a_new_exchange() {
     setup_two; cross >/dev/null 2>&1
     cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"; cross --collect >/dev/null 2>&1
