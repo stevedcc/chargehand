@@ -194,6 +194,13 @@ test_a_write_the_run_does_not_take_marks_the_channel_broken() {
     assert_eq "only what went whole is recorded" "$(wc -l < "$(D)/sent.jsonl")" "2"
     send --stop >/dev/null 2>&1
     { read -r pid; read -r _; } < "$(D)/claude.pid"; kill "$pid" 2>/dev/null; wait_gone "$pid"
+    # The documented recovery: --stop, then resume. The new run has a new channel.
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-3333-4444-555555555555"}' > "$TEST_TMP/stream"
+    FAKE_READ_ALL=1 start --resume >/dev/null 2>&1; assert_eq "resume after broken: exit 0" "$?" "0"
+    if [ -e "$(D)/broken" ]; then fail "the new run's channel is not broken"; else ok "the new run's channel is not broken"; fi
+    if [ -e "$(D)/broken.prev1" ]; then ok "the old mark kept with the old run"; else fail "the old mark kept with the old run"; fi
+    send --text "after recovery" >/dev/null 2>&1; assert_eq "messages flow again" "$?" "0"
+    send --stop >/dev/null 2>&1; { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
 }
 test_a_huge_file_is_refused_before_the_fifo() {
     setup_project

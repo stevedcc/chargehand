@@ -73,7 +73,10 @@ claude_send() {
         echo "chargehand: the run did not read the message within $CLAUDE_SEND_TIMEOUT s; the channel is now marked broken: claude-send.sh --stop, then resume" >&2
         return 2
     fi
-    ( umask 077; printf '%s' "$text" | jq -cRs --arg at "$(date -u +%FT%TZ)" '{at: $at, text: .}' >> "$d/sent.jsonl" )
+    # The lock is released on every path, whatever the caller does with the status.
+    if ! ( umask 077; printf '%s' "$text" | jq -cRs --arg at "$(date -u +%FT%TZ)" '{at: $at, text: .}' >> "$d/sent.jsonl" ); then
+        exec 9>&-; echo "chargehand: the message was sent but could not be recorded in $d/sent.jsonl" >&2; return 2
+    fi
     exec 9>&-
 }
 

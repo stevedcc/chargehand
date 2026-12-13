@@ -147,7 +147,7 @@ mkdir -p "$dir"
 if [ "$resume" -eq 1 ] || [ "$relaunch" -eq 1 ]; then
     # Keep the earlier run: its stream (cost, the record of what happened) and the way back to it.
     k=1; while [ -e "$dir/stream.jsonl.prev$k" ] || [ -e "$dir/sid.prev$k" ]; do k=$((k + 1)); done
-    for f in stream.jsonl stderr.log sid launch.txt sent.jsonl; do
+    for f in stream.jsonl stderr.log sid launch.txt sent.jsonl broken; do
         if [ -e "$dir/$f" ]; then mv "$dir/$f" "$dir/$f.prev$k"; fi
     done
     if [ "$resume" -eq 1 ]; then
@@ -160,7 +160,8 @@ printf '%s\n' claude-sandbox > "$dir/engine"
 printf '%s\n' "$brief" > "$dir/brief.txt"
 printf '%s\n' "$msg" > "$dir/launch.txt"
 printf '%s\n' "$impl" > "$dir/model.txt"
-rm -f "$dir/seen-errors" "$dir/stopped" "$dir/sent.jsonl"
+# A new run gets a new channel: a broken or stopped mark belonged to the last one.
+rm -f "$dir/seen-errors" "$dir/stopped" "$dir/sent.jsonl" "$dir/broken"
 : > "$dir/stream.jsonl"
 
 # Detached: its own session (setsid), no terminal, no shell job; the run outlives this script.
