@@ -135,4 +135,25 @@ test_session_list_warns_when_it_may_be_truncated() {
 test_session_list_keeps_the_status_of_a_failed_call() {
     start_api; oc_sessions >/dev/null 2>&1; assert_eq "404 is curl's 22" "$?" "22"
 }
+# oc_final_text: the text parts of the newest assistant reply since the last prompt, in any order.
+test_final_text_takes_the_newest_reply_since_the_last_prompt() {
+    m='{"data": [
+        {"type": "assistant", "time": {"created": 40}, "content": [{"type": "text", "text": "part one"}, {"type": "reasoning", "text": "hidden"}, {"type": "text", "text": "part two"}]},
+        {"type": "user", "time": {"created": 20}},
+        {"type": "assistant", "time": {"created": 30}, "content": [{"type": "text", "text": "an earlier step"}]},
+        {"type": "assistant", "time": {"created": 10}, "content": [{"type": "text", "text": "before the prompt"}]}]}'
+    assert_eq "newest reply, text parts joined" "$(oc_final_text <<<"$m")" "part one
+part two"
+    assert_eq "no user message: the newest reply" "$(oc_final_text <<<'{"data": [{"type": "assistant", "time": {"created": 1}, "content": [{"type": "text", "text": "x"}]}]}')" "x"
+    assert_eq "no reply since the prompt: empty" "$(oc_final_text <<<'{"data": [{"type": "user", "time": {"created": 5}}, {"type": "assistant", "time": {"created": 1}, "content": [{"type": "text", "text": "old"}]}]}')" ""
+    assert_eq "data not a list: empty" "$(oc_final_text <<<'{"data": {"error": "x"}}')" ""
+}
+test_tool_calls_as_text_need_a_call_not_a_mention() {
+    for t in '<tool_call>{"name": "bash"}</tool_call>' $'Next:\n<tool_call>\n  {\n    "name": "bash"' '<tool_call></tool_call>'; do
+        oc_has_tool_calls_as_text <<<"$t"; assert_eq "a call: $(head -c 30 <<<"$t" | tr '\n' ' ')" "$?" "0"
+    done
+    for t in 'the watcher looks for <tool_call> in the final text' 'quote the `<tool_call>` tag' 'a <tool_call> then later {'; do
+        oc_has_tool_calls_as_text <<<"$t"; assert_eq "a mention: $t" "$?" "1"
+    done
+}
 run_tests

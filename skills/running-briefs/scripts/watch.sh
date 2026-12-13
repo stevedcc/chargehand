@@ -135,7 +135,7 @@ while :; do
                 if [ -n "$idle" ]; then
                     # A model that writes its tool calls as plain text (seen with MiMo) goes idle as
                     # "succeeded" without having run them: the brief did not finish.
-                    if oc_final_text <<<"$msgs" | grep -qF '<tool_call>'; then
+                    if oc_final_text <<<"$msgs" | oc_has_tool_calls_as_text; then
                         say "$tag BRIEF SESSION ERROR (idle, outcome=$idle): final message holds tool calls written as text; prompt the session to continue with real tool calls"; exit 9
                     fi
                     case "$idle" in

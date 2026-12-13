@@ -164,3 +164,22 @@ oc_final_text() {
         | map(select(.type == "assistant")) | first // {}
         | [(.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
 }
+
+# oc_reply_text: the text parts of every assistant message since the last prompt, oldest first,
+# joined by newlines: a whole reply even when tool calls split it over several messages (a review
+# report that checked a file midway). Empty when there is none.
+oc_reply_text() {
+    oc_newest_first | jq -r '.data | if type == "array" then . else [] end
+        | (map(.type) | index("user")) as $u | .[0:$u]
+        | map(select(.type == "assistant")) | reverse
+        | [.[] | (.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
+}
+
+# oc_has_tool_calls_as_text: whether the text on stdin holds a tool call written as text (a model
+# that wrote its calls instead of making them, seen with MiMo): a "<tool_call>" tag followed, after
+# white space, by "{" or "</tool_call>". A report that merely quotes the tag in prose does not count.
+oc_has_tool_calls_as_text() {
+    local text; text="$(cat)"
+    [[ "$text" =~ \<tool_call\>[[:space:]]*(\{|\</tool_call\>) ]]
+}
+
