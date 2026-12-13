@@ -97,6 +97,14 @@ for name in "${projects[@]}"; do
     step "5. [$name] exchange area"
     install -d -o root -g root -m 0755 "$(dirname "$clone")"
     install -d -o "$OWNER" -g "$OWNER" -m 0755 "$(dirname "$mirror")"
+    # Launch files for the sandbox-Claude engine (prompt.md, system.md per brief): the owner's,
+    # readable by the agent, never writable by it.
+    exchange="$(exchange_dir "$pfile" "$name")"
+    # The parent only when missing: install -d sets owner and mode on an existing operand too, and
+    # a custom "exchange" such as /srv/x must not hand /srv to the owner.
+    [ -d "$(dirname "$exchange")" ] || install -d -o "$OWNER" -g "$OWNER" -m 0755 "$(dirname "$exchange")"
+    install -d -o "$OWNER" -g "$OWNER" -m 0755 "$exchange"
+    echo "exchange folder $exchange (owned by $OWNER, read-only to the agent)"
 
     step "6. [$name] mirror $mirror (owned by $OWNER, read-only to everyone else)"
     [ -d "$mirror" ] || as_owner git clone -q --bare "$repo" "$mirror"
@@ -135,6 +143,10 @@ install -d -o root -g root -m 0755 "$SHARE" "$SHARE/agents"
 render_rules "$HARNESS_ROOT/implementer/rules.md" "$SHARE/rules.md" > "$SHARE/rules.md.tmp"
 install -o root -g root -m 0644 "$SHARE/rules.md.tmp" "$SHARE/rules.md"; rm -f "$SHARE/rules.md.tmp"
 install -o root -g root -m 0644 "$HARNESS_ROOT"/implementer/agents/*.md "$SHARE/agents/"
+# The sandbox-Claude implementer's addendum to rules.md (start-sandbox-claude-brief.sh puts both in
+# its system prompt; its Task subagents read the installed copies).
+render_rules "$HARNESS_ROOT/implementer/sandbox-claude-rules.md" "$SHARE/rules.md" > "$SHARE/sandbox-claude-rules.md.tmp"
+install -o root -g root -m 0644 "$SHARE/sandbox-claude-rules.md.tmp" "$SHARE/sandbox-claude-rules.md"; rm -f "$SHARE/sandbox-claude-rules.md.tmp"
 ls -l "$SHARE" "$SHARE/agents"
 
 step "11. sudoers: $OWNER may run only the launcher's fixed forms, as $AGENT"
@@ -204,7 +216,24 @@ Then, from your own account:
   sudo -n -u $AGENT $LAUNCHER --selftest --project ${projects[0]}   # must print only "ok" lines
 
 and start the server in a terminal you keep open (the password comes from config.json's
-server_password, in any of its forms):
+server_password, in any of its forms), or restart it if it was running: it mounts only the
+projects set up when it started:
 
   bash $HARNESS_ROOT/skills/setting-up-agent-sandbox/scripts/start-server.sh
 EOF
+if claude_code_enabled; then
+    cbin="$(claude_code_get bin '~/.local/bin/claude')"
+    cat <<EOF
+
+Claude Code implementer (config.json "claude_code"): if Claude Code isn't installed and logged in
+for '$AGENT' yet (as that user, not root; the login is the agent's own, never yours):
+
+  sudo -iu $AGENT
+  curl -fsSL https://claude.ai/install.sh | bash
+  $cbin auth login      # prints a URL: open it, sign in with the subscription, paste the code
+  $cbin auth status --text
+  exit
+
+Then the self-test above must also print "ok    claude binary" and "ok    claude logged in".
+EOF
+fi

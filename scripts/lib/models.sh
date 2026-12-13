@@ -15,10 +15,17 @@ models_effective() {
     jq -c --argjson o "$overrides" --slurpfile p "$pfile" '.roles * ($p[0].roles // {}) * $o' "$models"
 }
 
+# The sandbox-Claude engine: "claude-sandbox/<model>" in a project's implementer role means Claude
+# Code run headless as the agent user (start-sandbox-claude-brief.sh), <model> being what its
+# --model takes (opus, sonnet, a full model name). It is no OpenCode subscription, its family is
+# "claude", and it may only implement: reviews stay with OpenCode models.
+CLAUDE_ENGINE=claude-sandbox
+
 # jq definitions shared by check and render: provider, family, and "still running today".
 _MODELS_JQ_DEFS='
   def prov: split("/")[0];
-  def fam: . as $m | (($fams[$m] // ($m | split("/")[1])) | ascii_downcase | split("-")[0]);
+  def fam: . as $m | if ($m | prov) == "claude-sandbox" then "claude"
+    else (($fams[$m] // ($m | split("/")[1])) | ascii_downcase | split("-")[0]) end;
   def live($s; $today): [ .[] | select(($s[prov].ends // "9999-12-31") >= $today) ];
 '
 
@@ -34,8 +41,16 @@ models_check() {
       .subscriptions as $s
       | ( $roles[] as $r | select(($e[$r] // []) | length == 0) | "role \($r): no model" ),
         ( $e | to_entries[] | .key as $r | .value[] as $m
-          | select($s[$m | prov] == null)
+          | select($s[$m | prov] == null and ($m | prov) != "claude-sandbox")
           | "role \($r): \($m): provider \($m | prov) is not one of your subscriptions" ),
+        ( $e | to_entries[] | .key as $r | select($r != "implementer") | .value[] as $m
+          | select(($m | prov) == "claude-sandbox")
+          | "role \($r): \($m): the claude-sandbox engine only implements; this role needs an OpenCode model" ),
+        ( $e.implementer // [] | select(any(.[]; prov == "claude-sandbox") and any(.[]; prov != "claude-sandbox"))
+          | "role implementer: \(join(", ")) mixes the claude-sandbox engine with OpenCode models; neither engine can fall back to the other, so name one engine'"'"'s models only" ),
+        ( $e.implementer // [] | .[] as $m | select(($m | prov) == "claude-sandbox")
+          | select(($m | split("/")[1:] | join("/")) | test("^[A-Za-z0-9][A-Za-z0-9._-]*(\\[1m\\])?$") | not)
+          | "role implementer: \($m): not a model name Claude Code'"'"'s --model takes (letters, digits, . _ -, optional [1m])" ),
         ( $e | to_entries[] | .key as $r | (.value[0] // empty) as $m
           | ($s[$m | prov].ends // empty) as $end | select($end < $today)
           | "role \($r): subscription \($m | prov) ended on \($end); put another model first" ),
@@ -107,4 +122,30 @@ models_pick() {
     [ -n "$first" ] || die "no live flat-rate model for $role (a pay-per-use model needs --allow-paid, with the owner's yes)"
     echo "chargehand: every model for $role is at its busy limit; using $first anyway" >&2
     echo "$first"
+}
+
+# models_claude_pick EFFECTIVE: the implementer role's first live claude-sandbox model (the whole
+# "claude-sandbox/<model>"); dies when the role names none.
+models_claude_pick() {
+    local m today="${HARNESS_TODAY:-$(date +%F)}"
+    m="$(jq -r --argjson e "$1" --arg today "$today" --argjson fams '{}' "$_MODELS_JQ_DEFS"'
+        .subscriptions as $s | ($e.implementer // []) | live($s; $today)
+        | map(select(prov == "claude-sandbox")) | first // empty' "$HARNESS_CONFIG_DIR/models.json")"
+    [ -n "$m" ] || die "the implementer role names no claude-sandbox/<model> (models.json or the project's roles; per brief: --role implementer=claude-sandbox/<model>)"
+    printf '%s\n' "$m"
+}
+
+# models_render_claude EFFECTIVE MODEL: the model block of a sandbox-Claude launch prompt. MODEL is
+# the claude-sandbox/<model> the launcher pins; the review roles are named so the implementer
+# knows who reviews it, never so it starts them.
+models_render_claude() {
+    local today="${HARNESS_TODAY:-$(date +%F)}"
+    jq -r --argjson e "$1" --arg m "$2" --arg today "$today" --argjson fams '{}' "$_MODELS_JQ_DEFS"'
+      .subscriptions as $s
+      | def first_live($r): ($e[$r] // [] | live($s; $today) | first // "none") | "`\(.)`";
+        "Models for this brief:",
+        "- this session and its Task subagents: Claude Code, `\($m)` (the launcher pins it; never pass another model to a subagent).",
+        "- per-task and final reviews: not yours. The orchestrator has them done by OpenCode models of another family (task reviews \(first_live("task_review")), final review \(first_live("final_review"))) after you report.",
+        "- On a quota, rate-limit or authentication error, stop and report: the orchestrator resumes the session."
+    ' "$HARNESS_CONFIG_DIR/models.json"
 }

@@ -223,4 +223,47 @@ test_opencode_config_pins_official_superpowers() {
     out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1 no)"
     assert_eq "opt-out leaves an existing entry alone" "$(jq -c .plugins <<<"$out")" '["superpowers@git+https://github.com/obra/superpowers.git"]'
 }
+# The sandbox-Claude form: exactly one line per project, and only when config.json enables it.
+test_sudoers_claude_form() {
+    write_config '{}'
+    out="$(render_sudoers alice opencode /usr/local/bin/chargehand-sandbox demo other)"
+    assert_not_contains "absent when not enabled" "$out" "--claude"
+    write_config '{"claude_code": {}}'
+    out="$(render_sudoers alice opencode /usr/local/bin/chargehand-sandbox demo other)"
+    assert_eq "the whole rule" "$(tail -1 <<<"$out")" 'alice ALL=(opencode) NOPASSWD: /usr/local/bin/chargehand-sandbox "", /usr/local/bin/chargehand-sandbox --selftest --project demo, /usr/local/bin/chargehand-sandbox --verify --project demo *, /usr/local/bin/chargehand-sandbox --selftest --project other, /usr/local/bin/chargehand-sandbox --verify --project other *, /usr/local/bin/chargehand-sandbox --claude --project demo --tag *, /usr/local/bin/chargehand-sandbox --claude --project other --tag *'
+    assert_eq "env kept only as before" "$(grep -c env_keep <<<"$out")" "1"
+}
+test_env_claude_settings_and_exchange() {
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main"}'
+    write_config '{}'
+    out="$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)"
+    assert_contains "exchange beside the mirror" "$out" "EXCHANGE=/srv/a/up/exchange/demo"
+    assert_contains "off by default" "$out" "CLAUDE_ENABLED=0"
+    assert_not_contains "no paths when off" "$out" "CLAUDE_BIN"
+    write_config '{"claude_code": {"bin": "/opt/claude/bin/claude"}}'
+    out="$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)"
+    assert_contains "on" "$out" "CLAUDE_ENABLED=1"
+    assert_contains "configured bin" "$out" "CLAUDE_BIN=/opt/claude/bin/claude"
+    assert_contains "default install" "$out" 'CLAUDE_INSTALL_DIR=\~/.local/share/claude'
+    assert_contains "default state" "$out" 'CLAUDE_STATE_DIR=\~/.claude'
+    assert_contains "default config file" "$out" 'CLAUDE_CONFIG_FILE=\~/.claude.json'
+    ( eval "$out"; [ "$CLAUDE_STATE_DIR" = "~/.claude" ] ) && ok "sources back to ~/.claude" || fail "sources back to ~/.claude"
+    write_config '{"claude_code": {"config_dir": "relative/dir"}}'
+    out="$( (render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo) 2>&1 )"
+    assert_contains "relative path refused" "$out" "claude_code.config_dir must be an absolute path"
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main", "exchange": "/srv/x"}'
+    write_config '{}'
+    assert_contains "exchange key wins" "$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)" "EXCHANGE=/srv/x"
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main", "exchange": "exchange/demo"}'
+    out="$( (render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo) 2>&1 )"; assert_eq "relative exchange: exit 2" "$?" "2"
+    assert_contains "relative exchange refused" "$out" '"exchange" must be an absolute path'
+    assert_not_contains "no EXCHANGE line rendered" "$out" "EXCHANGE="
+}
+test_sandbox_claude_rules_render() {
+    write_config '{"forbidden_tools": ["tswap"]}'
+    out="$(render_rules "$HARNESS_ROOT/implementer/sandbox-claude-rules.md" /usr/local/share/chargehand/rules.md)"
+    assert_contains "rules path" "$out" '`/usr/local/share/chargehand/rules.md`'
+    assert_contains "its own installed path" "$out" '/usr/local/share/chargehand/sandbox-claude-rules.md'
+    assert_not_contains "no placeholder left" "$out" "{{"
+}
 run_tests

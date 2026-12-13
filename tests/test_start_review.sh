@@ -9,7 +9,7 @@ setup_review() {
     git -C "$HOME/repo" checkout -q -b "$1"
     git -C "$HOME/repo" init -q --bare "$TEST_TMP/mirror.git" 2>/dev/null
     git -C "$HOME/repo" remote add agent-upstream "$TEST_TMP/mirror.git"
-    write_project demo "{\"owner_worktree\": \"~/repo\", \"target_branch\": \"main\"}"
+    write_project demo "{\"owner_worktree\": \"~/repo\", \"target_branch\": \"main\", \"agent_clone\": \"/srv/agents/demo\"}"
     write_models "$MODELS"
     printf 'Review {TAG}: branch {BRANCH}, base {BASE}.\n' > "$TEST_TMP/prompt.md"
 }
@@ -107,5 +107,35 @@ test_default_prompt_needs_the_brief_path() {
     start_api; setup_review feat/x
     out="$(bash "$SCRIPT" --project demo --tag 07a --branch feat/x --base abc123 --role final_review 2>&1)"
     assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "--brief"
+}
+# The session starts in the project's clone, not in the server's own directory (the first
+# project the server mounted).
+test_review_session_starts_in_the_projects_clone() {
+    start_api; setup_review feat/x
+    fixture POST /api/session '{"data": {"id": "ses_r"}}'
+    fixture POST /api/session/ses_r/prompt '{"data": {"id": "m1"}}'
+    bash "$SCRIPT" --project demo --tag 07a --branch feat/x --base abc123 --role task_review --prompt "$TEST_TMP/prompt.md" >/dev/null
+    assert_eq "create request names the clone" \
+        "$(requests | jq -r 'select(.method == "POST" and .path == "/api/session") | .body | fromjson | .location.directory')" "/srv/agents/demo"
+}
+# A server started before the project was set up does not mount its clone: refuse, say restart.
+test_refuses_when_the_server_predates_the_projects_settings() {
+    start_api; setup_review feat/x
+    fixture POST /api/session '{"data": {"id": "ses_r"}}'
+    fixture POST /api/session/ses_r/prompt '{"data": {"id": "m1"}}'
+    mkdir -p "$HARNESS_STATE_DIR" "$TEST_TMP/etc" "$HARNESS_STATE_DIR/demo/briefs/07a-review"
+    echo ses_old > "$HARNESS_STATE_DIR/demo/briefs/07a-review/sid"
+    # This test process stands in for the server: its PID and start time, as start-server.sh records them.
+    printf '%s\n%s\n' "$$" "$(sed 's/^.*) //' "/proc/$$/stat" | cut -d' ' -f20)" > "$HARNESS_STATE_DIR/server.pid"
+    out="$(CHARGEHAND_ETC="$TEST_TMP/etc" bash "$SCRIPT" --project demo --tag 07a --branch feat/x --base abc123 --role task_review --prompt "$TEST_TMP/prompt.md" 2>&1)"
+    assert_eq "no settings: exit 2" "$?" "2"; assert_contains "says set up" "$out" "is not set up for the sandbox"
+    touch "$TEST_TMP/etc/demo.env"
+    out="$(CHARGEHAND_ETC="$TEST_TMP/etc" bash "$SCRIPT" --project demo --tag 07a --branch feat/x --base abc123 --role task_review --prompt "$TEST_TMP/prompt.md" 2>&1)"
+    assert_eq "newer settings: exit 2" "$?" "2"; assert_contains "says restart" "$out" "restart it"
+    assert_eq "no session created" "$(requests | jq -r 'select(.method == "POST" and .path == "/api/session") | .path')" ""
+    assert_eq "refused: the old review session id stays" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/sid")" "ses_old"
+    touch -d '2000-01-01' "$TEST_TMP/etc/demo.env"
+    CHARGEHAND_ETC="$TEST_TMP/etc" bash "$SCRIPT" --project demo --tag 07a --branch feat/x --base abc123 --role task_review --prompt "$TEST_TMP/prompt.md" >/dev/null 2>&1
+    assert_eq "older settings: launches" "$?" "0"
 }
 run_tests

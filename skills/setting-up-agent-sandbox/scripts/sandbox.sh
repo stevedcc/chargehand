@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The agent sandbox launcher: OpenCode's server, a self-test, or a verification run, inside
-# bubblewrap, as the dedicated agent user.
+# The agent sandbox launcher: OpenCode's server, a self-test, a verification run, or a headless
+# Claude Code implementer, inside bubblewrap, as the dedicated agent user.
 #
 # The sandbox can only see:
 #   - each project's agent clone (read/write; read-only in --verify mode) and its read-only mirror
@@ -9,6 +9,10 @@
 #     OpenCode's own state
 #   - the user's own rootless Podman socket (Testcontainers)
 #   - the system (/usr, /etc) read-only
+#   - in --claude mode (and the self-test, when config.json enables "claude_code") also the agent
+#     user's Claude Code state (~/.claude and ~/.claude.json, read-write: its credentials and
+#     sessions) and the CLI's install (read-only); --claude also the brief's exchange folder
+#     (read-only). OpenCode's server never gets these.
 # Everything else under /home does not exist inside the sandbox; $HOME itself is an in-memory tmpfs.
 #
 # Installed root-owned as /usr/local/bin/chargehand-sandbox by setup-agent-user.sh, which pins
@@ -19,11 +23,17 @@
 #   chargehand-sandbox                                  opencode serve on 127.0.0.1:4096, all projects
 #   chargehand-sandbox --selftest --project <name>      check the boundaries and the toolchain
 #   chargehand-sandbox --verify --project <name> <sha>  clean checkout of <sha>, build, all suites
+#   chargehand-sandbox --claude --project <name> --tag <tag> --model <model> [--resume <session-id>]
+#       claude -p (stream-json on stdout) in the agent clone's .worktrees/<tag>, which it creates
+#       from origin/brief/<tag> on a first run. The prompt and the system-prompt addition are the
+#       files prompt.md and system.md in <EXCHANGE>/<tag> (the owner writes them; never arguments).
+#       Permission checks are skipped: bubblewrap and the agent user are the boundary.
 #
 # Exit codes: 0 ok (verify: build and every suite passed); 10 verify ran and the build, a suite or
 # the E2E run failed or timed out; 3 another verify of this project is running; 4 the sandbox could
 # not start (no Podman socket); 2 usage or config; anything else (1, 128 ...) the sandbox or the
-# checkout itself failed. serve and selftest: 0, or the failure's own code.
+# checkout itself failed. serve and selftest: 0, or the failure's own code. claude: claude's own
+# code; 3 another run of this brief is going; 2 usage, config, a missing exchange file or worktree.
 set -euo pipefail
 
 HARNESS_ETC="${CHARGEHAND_ETC:-/etc/chargehand}"
@@ -59,8 +69,18 @@ case "${1:-}" in
         [ "${2:-}" = --project ] && [ "$#" -eq 4 ] && [[ "$4" =~ ^[0-9a-f]{7,40}$ ]] \
             || { echo "Usage: $0 --verify --project <name> <commit sha (7-40 hex)>" >&2; exit 2; }
         mode=verify project="$3" sha="$4" ;;
+    --claude)
+        # Exactly: --claude --project P --tag T --model M [--resume UUID]. sudoers' "*" matches
+        # spaces, so this shape check is what keeps the form fixed.
+        { [ "${2:-}" = --project ] && [ "${4:-}" = --tag ] && [ "${6:-}" = --model ] \
+            && { [ "$#" -eq 7 ] || { [ "$#" -eq 9 ] && [ "$8" = --resume ]; }; } \
+            && [[ "$5" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$5" != *..* ]] \
+            && [[ "$7" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(\[1m\])?$ ]] \
+            && { [ "$#" -eq 7 ] || [[ "$9" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }; } \
+            || { echo "Usage: $0 --claude --project <name> --tag <tag> --model <model> [--resume <session-id (uuid)>]" >&2; exit 2; }
+        mode=claude project="$3" tag="$5" model="$7" resume="${9:-}" ;;
     "") ;;
-    *) echo "Usage: $0 [--selftest --project <name> | --verify --project <name> <sha>]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--selftest --project <name> | --verify --project <name> <sha> | --claude --project <name> --tag <tag> --model <model> [--resume <id>]]" >&2; exit 2 ;;
 esac
 # Without a password OpenCode would serve unauthenticated to every local user, the agent included:
 # refuse (sudo drops it, for instance, when the sudoers env_keep rule names another launcher path).
@@ -96,6 +116,28 @@ PODMAN_SOCKET="$RUNTIME_DIR/podman/podman.sock"
 # verify mode gets its own /tmp: build servers and stack PID files live there, and must never be
 # shared with the agent's server sandbox.
 [ "$mode" = verify ] && PRIVATE_TMP="$PRIVATE_TMP-verify"
+# Claude Code's files, as the agent user has them (a leading ~ is this user's home).
+claude_on=0
+if [ "$mode" = claude ] || [ "$mode" = selftest ]; then
+    if [ "${CLAUDE_ENABLED:-0}" = 1 ]; then claude_on=1
+    elif [ "$mode" = claude ]; then
+        echo "chargehand-sandbox: the Claude Code engine is not enabled for $project (config.json \"claude_code\"; re-run setup)" >&2; exit 2
+    fi
+fi
+if [ "$claude_on" = 1 ]; then
+    CBIN="$(home_path "$CLAUDE_BIN")" CINST="$(home_path "$CLAUDE_INSTALL_DIR")"
+    CSTATE="$(home_path "$CLAUDE_STATE_DIR")" CFILE="$(home_path "$CLAUDE_CONFIG_FILE")"
+    mkdir -p "$CSTATE"; chmod 700 "$CSTATE"
+fi
+if [ "$mode" = claude ]; then
+    [ -x "$CBIN" ] || { echo "chargehand-sandbox: no Claude Code at $CBIN: install it as $(id -un) (see setup's closing instructions)" >&2; exit 2; }
+    XDIR="$EXCHANGE/$tag"
+    for f in prompt.md system.md; do
+        if [ ! -f "$XDIR/$f" ] || [ -L "$XDIR/$f" ]; then
+            echo "chargehand-sandbox: no $XDIR/$f (start-sandbox-claude-brief.sh writes it)" >&2; exit 2
+        fi
+    done
+fi
 mkdir -p "$PRIVATE_TMP" "$HOME/.config/opencode" "$HOME/.local/share/opencode" \
          "$HOME/.local/state/opencode" "$HOME/.cache/opencode"
 [ -S "$PODMAN_SOCKET" ] || { echo "Podman socket $PODMAN_SOCKET missing: systemctl --user enable --now podman.socket" >&2; exit 4; }
@@ -154,6 +196,23 @@ if [ "$mode" = verify ]; then
     flock -n 8 || { echo "verify of $project is already running; wait for it (or for its timeout)" >&2; exit 3; }
     rm -rf "$VERIFY_DIR"; mkdir -p "$VERIFY_DIR"; args+=(--bind "$VERIFY_DIR" "$VERIFY_DIR")
 fi
+if [ "$mode" = claude ]; then
+    # One run per brief: two would share its worktree and its session. Held by the launcher, which
+    # stays bwrap's parent, as for verify.
+    mkdir -p "$HOME/.local/state/chargehand-claude"
+    exec 8>"$HOME/.local/state/chargehand-claude/$project.$tag.lock"
+    flock -n 8 || { echo "chargehand-sandbox: a Claude run of $project/$tag is already going" >&2; exit 3; }
+    args+=(--ro-bind "$XDIR" "$XDIR")
+fi
+if [ "$claude_on" = 1 ]; then
+    # Only what claude needs beyond OpenCode's mounts: its install (read-only) and the agent
+    # user's own Claude state, credentials and sessions included (read-write: token refresh,
+    # transcripts for --resume). Nothing of the owner's.
+    if [ -d "$CINST" ]; then args+=(--ro-bind "$CINST" "$CINST"); fi
+    if [ -e "$CBIN" ]; then args+=(--ro-bind "$CBIN" "$CBIN"); fi
+    args+=(--bind "$CSTATE" "$CSTATE")
+    if [ -n "$CLAUDE_CONFIG_FILE" ] && [ -f "$CFILE" ]; then args+=(--bind "$CFILE" "$CFILE"); fi
+fi
 for p in "$HOME/.gitconfig" "$HOME/.opencode"; do
     if [ -e "$p" ]; then args+=(--ro-bind "$p" "$p"); fi
 done
@@ -171,6 +230,11 @@ args+=(
     --setenv DOCKER_HOST "unix://$PODMAN_SOCKET"
     --setenv TMPDIR /tmp
 )
+if [ "$claude_on" = 1 ]; then
+    # No self-update (the install is read-only anyway) and no telemetry or other traffic it can
+    # do without.
+    args+=(--setenv DISABLE_AUTOUPDATER 1 --setenv CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 1)
+fi
 for e in "${envs[@]}"; do args+=(--setenv "${e%%=*}" "${e#*=}"); done
 # The server password never goes on a command line (bwrap's argv lives as long as the server, and
 # /proc/<pid>/cmdline is world-readable). Serve mode hands it over on fd 3; the other modes run
@@ -201,6 +265,11 @@ echo "Harness files:"
 chk "read implementer rules"         "test -r $HARNESS_SHARE/rules.md" yes
 chk "write implementer rules"        "touch $HARNESS_SHARE/probe" no
 chk "write project config"           "touch $HARNESS_ETC/probe" no
+if [ "$CLAUDE_ENABLED" = 1 ]; then
+    echo "Claude Code:"
+    chk "claude binary"                  '"$CLAUDE_BIN" --version' yes
+    chk "claude logged in"               '"$CLAUDE_BIN" auth status --json | grep -Eq "\"loggedIn\": *true"' yes
+fi
 if [ -n "$SELFTEST_EXTRA" ]; then
     echo "Project:"
     while IFS=$'\t' read -r name cmd <&3; do chk "$name" "$cmd" yes; done 3<<<"$SELFTEST_EXTRA"
@@ -216,6 +285,31 @@ chk "keeps a failing summary"        "grep -E -A1 \"\$TEST_FILTER\" /tmp/vf-fail
 chk "drops EF Core log noise"        "grep -E -A1 \"\$TEST_FILTER\" /tmp/vf-fail | grep -q DbCommand" no
 rm -f /tmp/vf-pass /tmp/vf-fail
 exit $fail
+EOF
+
+# A Claude Code run: the brief's worktree (made from origin/brief/<tag> on a first run; a resume
+# needs it to exist), then claude, headless, its stream-json on stdout. The prompt arrives on stdin
+# and the system-prompt addition as a file, both from the read-only exchange folder; no MCP servers.
+read -r -d '' CLAUDE_RUN <<'EOF' || true
+set -euo pipefail
+cd "$SRC"
+wt=".worktrees/$TAG"
+if [ -z "$RESUME" ]; then
+    git -c core.hooksPath=/dev/null fetch -q origin
+    if [ ! -d "$wt" ]; then
+        if git rev-parse -q --verify "refs/heads/brief/$TAG" >/dev/null; then
+            git -c core.hooksPath=/dev/null worktree add -q "$wt" "brief/$TAG"
+        else
+            git -c core.hooksPath=/dev/null worktree add -q "$wt" -b "brief/$TAG" "origin/brief/$TAG"
+        fi
+    fi
+fi
+[ -d "$wt" ] || { echo "chargehand-sandbox: no worktree $SRC/$wt to resume in" >&2; exit 2; }
+cd "$wt"
+more=(); [ -z "$RESUME" ] || more=(--resume "$RESUME")
+exec "$CLAUDE_BIN" -p --verbose --output-format stream-json --dangerously-skip-permissions \
+    --strict-mcp-config --mcp-config '{"mcpServers":{}}' --model "$MODEL" \
+    --append-system-prompt-file "$XDIR/system.md" "${more[@]}" < "$XDIR/prompt.md"
 EOF
 
 # Verification: a clean checkout of SHA from the agent clone, the project's build, its test suites
@@ -269,7 +363,14 @@ selftest)
     exec bwrap "${args[@]}" --setenv OTHERS "$others" --setenv UPSTREAM "$MIRROR" \
         --setenv TEST_FILTER "$TEST_FILTER" --setenv SELFTEST_EXTRA "$SELFTEST_EXTRA" \
         --setenv HARNESS_ETC "$HARNESS_ETC" --setenv HARNESS_SHARE "$HARNESS_SHARE" \
+        --setenv CLAUDE_ENABLED "$claude_on" --setenv CLAUDE_BIN "${CBIN:-}" \
         -- bash -c "$SELFTEST" ;;
+claude)
+    # Not exec'd: the launcher keeps the run's lock on fd 8 (bwrap does not get it).
+    bwrap "${args[@]}" --setenv SRC "$AGENT_CLONE" --setenv TAG "$tag" --setenv MODEL "$model" \
+        --setenv RESUME "$resume" --setenv XDIR "$XDIR" --setenv CLAUDE_BIN "$CBIN" \
+        -- bash -c "$CLAUDE_RUN" 8>&-
+    exit $? ;;
 verify)
     # Not exec'd: the launcher keeps the lock on fd 8 while bwrap runs (and bwrap does not get it).
     bwrap "${args[@]}" --setenv VERIFY_TIMEOUT_MIN "$VERIFY_TIMEOUT_MIN" --setenv SRC "$AGENT_CLONE" --setenv SHA "$sha" --setenv VERIFY_DIR "$VERIFY_DIR" \

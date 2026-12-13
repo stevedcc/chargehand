@@ -10,13 +10,14 @@ render_permissions() {
         + [$dirs[] | {action: "external_directory", resource: "\(.)/**", effect: "allow"}]' "$1"
 }
 
-# render_rules TEMPLATE [RULES_FILE]: the implementer rules with the owner's forbidden tools and
-# the installed rules path (default /usr/local/share/chargehand/rules.md) filled in.
+# render_rules TEMPLATE [RULES_FILE]: the implementer rules with the owner's forbidden tools, the
+# installed rules path (default /usr/local/share/chargehand/rules.md) and its folder filled in.
 render_rules() {
     local list="" t text rules="${2:-/usr/local/share/chargehand/rules.md}"
     while IFS= read -r t; do [ -n "$t" ] && list+=", \`$t\`"; done < <(forbidden_tools)
     text="$(<"$1")"
     text="${text//\{\{RULES_FILE\}\}/$rules}"
+    text="${text//\{\{RULES_DIR\}\}/${rules%/*}}"
     printf '%s\n' "${text//\{\{FORBIDDEN_TOOLS\}\}/$list}"
 }
 
@@ -80,13 +81,39 @@ render_env() {
     q PATH_PREPEND "$(jq -r '(.path_prepend // [])[]' "$f")"
     q SANDBOX_ENV "$(jq -r '(.sandbox_env // {}) | to_entries[] | "\(.key)=\(.value)"' "$f")"
     q SELFTEST_EXTRA "$(jq -r '(.selftest_extra // [])[] | "\(.name)\t\(.cmd)"' "$f")"
+    local exch; exch="$(exchange_dir "$f" "$2")" || exit 2
+    q EXCHANGE "$exch"
+    # The sandbox-Claude engine (config.json "claude_code"); a leading ~ is the agent's home.
+    if claude_code_enabled; then
+        q CLAUDE_ENABLED 1
+        local key k var def v
+        for key in 'bin:CLAUDE_BIN:~/.local/bin/claude' 'install_dir:CLAUDE_INSTALL_DIR:~/.local/share/claude' \
+                   'config_dir:CLAUDE_STATE_DIR:~/.claude' 'config_file:CLAUDE_CONFIG_FILE:~/.claude.json'; do
+            IFS=: read -r k var def <<<"$key"
+            v="$(claude_code_get "$k" "$def")"
+            # config_file may be "" (not bound); everything else must be a path.
+            if [ -n "$v" ] || [ "$k" != config_file ]; then
+                [[ "$v" == /* || "$v" == "~/"* ]] && [[ "$v" != *..* ]] \
+                    || die "config.json: claude_code.$k must be an absolute path or start with ~/ (got \"$v\")"
+            fi
+            q "$var" "$v"
+        done
+    else
+        q CLAUDE_ENABLED 0
+    fi
 }
 
-# render_sudoers OWNER AGENT LAUNCHER PROJECT...: the owner may run only the launcher's fixed forms.
+# render_sudoers OWNER AGENT LAUNCHER PROJECT...: the owner may run only the launcher's fixed forms
+# (the --claude form too when config.json has "claude_code").
 render_sudoers() {
     local owner="$1" agent="$2" l="$3" p cmds; shift 3
     cmds="$l \"\""
     for p in "$@"; do cmds+=", $l --selftest --project $p, $l --verify --project $p *"; done
+    # The sandbox-Claude form, only when config.json has "claude_code". sudoers' "*" matches spaces
+    # too, so the launcher itself refuses anything but its exact shape (tag, model, session id).
+    if claude_code_enabled; then
+        for p in "$@"; do cmds+=", $l --claude --project $p --tag *"; done
+    fi
     printf '# Managed by chargehand setup-agent-user.sh\n'
     printf 'Defaults!%s env_keep += "OPENCODE_SERVER_PASSWORD"\n' "$l"
     printf '%s ALL=(%s) NOPASSWD: %s\n' "$owner" "$agent" "$cmds"

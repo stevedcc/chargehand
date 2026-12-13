@@ -185,3 +185,22 @@ oc_has_tool_calls_as_text() {
     [[ "$text" =~ $re ]]
 }
 
+# oc_require_project_mounted PROJECT: die when the server start-server.sh started (server.pid,
+# PID and start time) is running but began before PROJECT's root-owned settings were installed
+# ($CHARGEHAND_ETC, default /etc/chargehand, <project>.env): the launcher collects the projects
+# it mounts when the server starts, so that server has no (or an outdated) mount of the project's
+# clone. Without a live server.pid it says nothing (no server of start-server.sh's to judge).
+oc_require_project_mounted() {
+    local pidf="$HARNESS_STATE_DIR/server.pid" env="${CHARGEHAND_ETC:-/etc/chargehand}/$1.env" pid st now_st btime tck started
+    [ -f "$pidf" ] || return 0
+    { read -r pid; read -r st; } < "$pidf" || return 0
+    [[ "$pid" =~ ^[0-9]+$ && "$st" =~ ^[0-9]+$ ]] || return 0
+    now_st="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" || return 0
+    [ "$now_st" = "$st" ] || return 0
+    [ -f "$env" ] || die "project $1 is not set up for the sandbox ($env missing): run setup-agent-user.sh --project $1, then restart the OpenCode server (start-server.sh)"
+    btime="$(awk '$1 == "btime" {print $2}' /proc/stat)"; tck="$(getconf CLK_TCK)"
+    started=$(( btime + st / tck ))
+    if [ "$(stat -c %Y "$env")" -gt "$started" ]; then
+        die "the OpenCode server started before project $1 was set up (or set up again): it does not mount that project's clone as installed now; restart it (Ctrl-C in its terminal, then start-server.sh) and launch again"
+    fi
+}

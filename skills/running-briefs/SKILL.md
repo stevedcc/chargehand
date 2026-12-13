@@ -17,6 +17,13 @@ parent misses a dead subagent.
    committed on `brief/<tag>` in the owner repo, see `writing-briefs`; pushes the target branch
    and `brief/<tag>` first, pins models, sends the launch message, saves the session id). `--help` for the
    rest; `--dry-run` shows the message.
+   Every session `start-brief.sh` and `start-review.sh` create starts in the project's agent clone
+   (`location.directory` in the create request; without it OpenCode uses the server's own
+   directory, the first project it mounted). Both refuse (exit 2) when the server that
+   `start-server.sh` started is older than the project's installed settings
+   (`/etc/chargehand/<p>.env`): the launcher mounts the projects it finds when the server starts,
+   so a project set up (or set up again) later is not mounted as installed. Restart the server
+   (Ctrl-C in its terminal, then `start-server.sh`), then launch again.
 
 ## Resume a dead brief
 A parent session whose provider refuses it (402, quota, authentication) cannot be moved to another
@@ -30,6 +37,56 @@ kept as `launch.txt.prev<n>`. Restart the watcher afterwards. Check first that t
 exists in the agent clone and that the fallback's subscription is live (`models.sh`). If the
 session never got its launch message, the launcher keeps it as `sid.failed-<n>` and writes no
 `sid`: just launch again.
+
+## Claude Code in the sandbox (sandbox-Claude engine)
+For a project whose `roles.implementer` names `claude-sandbox/<model>` (e.g.
+`"implementer": ["claude-sandbox/opus"]`; reviewer roles stay OpenCode models, and `models.sh`
+refuses a Claude reviewer for a Claude implementer), or per brief with
+`--role implementer=claude-sandbox/<model>`. Set up first: `setting-up-agent-sandbox`, "Claude Code
+as the implementer". `start-brief.sh` refuses such an implementer.
+- **Launch:** `bash scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path>`
+  (same preconditions as `start-brief.sh`: the brief committed on `brief/<tag>`; it pushes the
+  target and `brief/<tag>` unless `--no-push`; `--first-instance`, `--extra`, `--dry-run`). It
+  writes `prompt.md` (the launch message: brief, E2E range, model pin) and `system.md` (the
+  installed rules with the Claude addendum `implementer/sandbox-claude-rules.md`) to the exchange
+  folder, starts `chargehand-sandbox --claude` detached as the agent user, and records in the
+  brief's state folder `engine` (`claude-sandbox`), `claude.pid` (PID and start time),
+  `stream.jsonl` (the stream-json), `stderr.log`, `launch.txt`, `model.txt` and `sid` (from the
+  stream's init event; it prints it). The launcher makes the worktree `.worktrees/<tag>` in the
+  agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; it
+  runs no reviews.
+- **Watch:** `watch.sh` as for any brief (the `engine` file switches it to the stream; no server
+  needed): 0 = a final `result` event that is a success; 9 = a `result` that is an error, the run
+  gone with no `result`, a final result holding `<tool_call>` text, or a rate-limit (`rate_limit_event`
+  rejected) or authentication error event, its message in the report (each event reported once);
+  a run that ends with a success `result` recovered from such events, so they do not count then;
+  7 = no new stream line for the stall threshold while the run lives. Never verify after a 9.
+  To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
+  (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
+  then resume.
+- **Reviews:** after exit 0, the OpenCode reviewers, as for a Claude-subagent branch. The commits
+  are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
+  the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
+  `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
+  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
+  Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
+  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch`.
+- **Resume** (findings to fix, or after an error or quota stop): `bash
+  scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
+  "<findings, verbatim>"`. It refuses while the run lives, runs `claude --resume <sid>` in the same
+  worktree, and keeps the earlier run as `stream.jsonl.prev<n>`, `stderr.log.prev<n>`,
+  `sid.prev<n>`, `launch.txt.prev<n>`. Restart the watcher afterwards. A pinned model cannot
+  switch providers: on a quota error, wait for the window or relaunch the brief on another engine.
+- **Cost:** `brief-cost.sh` sums the `result` events of every run (usage, and the CLI's
+  API-equivalent `total_cost_usd`, not billed on a subscription); exit 3 when none carries cost or
+  usage.
+- **Model:** the launcher passes `--model`, but Claude Code also reads settings files the agent can
+  write (`~/.claude/settings.json`, the worktree's `.claude/settings*.json`), which can set `env`
+  or subagent models. The pin is the launch's and the rules', not a boundary; the boundary is the
+  sandbox below.
+- **Boundary:** the agent runs as the agent user in bubblewrap with permission checks off; it can
+  read its own Claude credentials (as OpenCode agents read their provider logins) and nothing of
+  the owner's.
 
 ## Branches implemented outside the sandbox
 A Claude subagent implements in the owner's repo (rules: `implementer/claude-subagent-rules.md`).
