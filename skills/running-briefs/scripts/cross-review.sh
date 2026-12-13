@@ -111,9 +111,9 @@ send() {
     local resp rc=0
     resp="$(oc_api POST "/api/session/${sid[$1]}/prompt" "$d/$2-request.json")" || rc=$?
     # 22: the server answered with an error; 7: nothing listened; 2: a config problem before any
-    # request (or curl failed to start). In each the prompt did not arrive, so the marker goes.
+    # request (or curl failed to start); 75: the API lock was not had in time (wrapper form). In each the prompt did not arrive, so the marker goes.
     # Any other failure (a timeout, a cut connection) keeps it.
-    case "$rc" in 22|7|2) rm -f "$d/$2.sending" ;; esac
+    case "$rc" in 22|7|2|75) rm -f "$d/$2.sending" ;; esac
     id="$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)"
     [ -n "$id" ] || die "sending the $2 prompt to ${name[$1]} (session ${sid[$1]}) failed"
     printf '%s\n' "$id" > "$d/$2.sent"; rm -f "$d/$2.sending"
@@ -138,8 +138,10 @@ section() {
 rotate_rounds() {
 for x in A B; do
     d="${dir[$x]}"; old="$(cat "$d/cross.tip" 2>/dev/null || true)"
-    if [ -n "$old" ] && [ "$old" != "$tip" ]; then
-        r="$d/round-${old##*-}"; r="${r//[^A-Za-z0-9._\/-]/_}"; mkdir -p "$r"
+    # Compared by the sha suffix, as the tips of the two reviews are (review/<tag>-<sha7> and a bare
+    # sha are the same tip); only that suffix is sanitised into the folder name.
+    if [ -n "$old" ] && [ "${old##*-}" != "${tip##*-}" ]; then
+        sfx="${old##*-}"; sfx="${sfx//[^A-Za-z0-9._-]/_}"; r="$d/round-$sfx"; mkdir -p "$r"
         for f in report.md cross.txt cross-request.json cross.sent cross.sending cross.md cross2.txt cross2-request.json cross2.sent cross2.sending cross2.md cross.tip; do
             if [ -e "$d/$f" ]; then mv "$d/$f" "$r/$f"; fi
         done
