@@ -66,9 +66,10 @@ if [ "$resume" -eq 1 ]; then
     [ ! -s "$dir/brief.txt" ] || [ "$(<"$dir/brief.txt")" = "$brief" ] \
         || die "brief $tag was launched with $(<"$dir/brief.txt"), not $brief: resume with the same --brief"
 elif [ -e "$dir/engine" ] || [ -s "$dir/sid" ]; then
-    # A run that ended before its init event has no session to resume: launching again is the
-    # way on (its files are kept as *.prev<n>, below). Anything else was launched already.
-    [ ! -s "$dir/sid" ] && [ -z "$(init_sid "$dir/stream.jsonl")" ] && ! run_alive \
+    # A run that ended before its init event (or with one whose id is no session id) has no
+    # session to resume: launching again is the way on (its files are kept as *.prev<n>, below).
+    # Anything else was launched already.
+    [ ! -s "$dir/sid" ] && ! [[ "$(init_sid "$dir/stream.jsonl")" =~ $UUID_RE ]] && ! run_alive \
         || die "brief $tag was launched already ($dir); to continue it use --resume"
     relaunch=1
 fi

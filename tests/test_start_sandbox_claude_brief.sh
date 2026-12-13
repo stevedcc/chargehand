@@ -30,7 +30,7 @@ XEOF
     chmod +x "$TEST_TMP/bin/sudo" "$TEST_TMP/launcher"
     printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}" '{"type":"assistant"}' > "$TEST_TMP/stream"
 }
-start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT=5 \
+start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT="${CLAUDE_INIT_WAIT:-5}" \
           CHARGEHAND_SHARE=/usr/local/share/chargehand bash "$SCRIPT" --project demo --tag 07a --brief docs/07a.md --no-push "$@"; }
 D() { echo "$HARNESS_STATE_DIR/demo/briefs/07a"; }
 
@@ -97,6 +97,25 @@ test_a_run_that_dies_before_init_is_reported() {
     assert_eq "plain launch form" "$(sed -n '/^--$/,$p' "$TEST_TMP/launcher.args" | sed 1d | head -9 | tr '\n' ' ')" \
         "--claude --project demo --tag 07a --model opus -- "
     out="$(start 2>&1)"; assert_eq "a run that started is still refused" "$?" "2"
+}
+test_relaunch_refused_while_a_run_without_init_still_lives() {
+    setup_project; echo 'not json' > "$TEST_TMP/stream"
+    out="$(CLAUDE_INIT_WAIT=1 FAKE_SLEEP=5 start 2>&1)"; assert_eq "first launch: no init yet, exit 0" "$?" "0"
+    assert_contains "the run goes on" "$out" "no init event within 1s"
+    out="$(start 2>&1)"; assert_eq "relaunch refused while it lives" "$?" "2"; assert_contains "says launched" "$out" "launched already"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; kill "$pid" 2>/dev/null; wait_gone "$pid"
+}
+test_an_init_event_without_a_uuid_can_be_launched_again() {
+    setup_project; echo '{"type":"system","subtype":"init","session_id":"not-a-uuid"}' > "$TEST_TMP/stream"
+    start >/dev/null 2>&1; assert_eq "first launch: exit 2" "$?" "2"
+    echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}" > "$TEST_TMP/stream"
+    out="$(start 2>/dev/null)"; assert_eq "launching again works" "$?" "0"; assert_eq "session id" "$out" "$SID"
+}
+test_a_failed_prompt_write_stops_the_launch() {
+    setup_project; mkdir -p "$TEST_TMP/exchange/07a/prompt.md"; chmod 555 "$TEST_TMP/exchange/07a/prompt.md"
+    out="$(start 2>&1)"; rc=$?; chmod 755 "$TEST_TMP/exchange/07a/prompt.md"
+    assert_eq "exit 2" "$rc" "2"; assert_contains "says so" "$out" "could not write the launch files"
+    assert_eq "no run started" "$(ls "$(D)/claude.pid" 2>/dev/null)" ""
 }
 test_needs_a_claude_sandbox_implementer_and_the_exchange_folder() {
     setup_project

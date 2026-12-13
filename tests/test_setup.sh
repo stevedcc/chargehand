@@ -35,6 +35,12 @@ test_setup_never_hands_the_owners_credentials_to_the_agent() {
     assert_contains "owner copy goes through the stripper" "$(grep -n 'strip_provider_secrets' "$SETUP")" 'strip_provider_secrets "$work/owner.json" > "$work/base.json"'
     assert_not_contains "no direct copy as the base" "$(grep -n 'opencode.json" > "$work/base.json"' "$SETUP")" "OWNER_HOME"
 }
+# install -d re-owns an existing operand: the exchange folder's parent (a custom "exchange" such as
+# /srv/x has /srv as parent) is created only when missing.
+test_exchange_parent_is_created_only_when_missing() {
+    assert_contains "guarded" "$(grep -n 'dirname "$exchange"' "$SETUP")" '[ -d "$(dirname "$exchange")" ] || install -d'
+    assert_eq "no unguarded install of the parent" "$(grep -n 'install -d .*"$(dirname "$exchange")"' "$SETUP" | grep -vc '\[ -d ')" "0"
+}
 test_exchange_folder_is_the_owners_and_read_only_to_the_agent() {
     line="$(grep -n 'install -d .*"$exchange"' "$SETUP")"
     assert_contains "owned by the owner" "$line" '-o "$OWNER" -g "$OWNER"'

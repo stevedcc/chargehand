@@ -15,6 +15,9 @@ fake_bwrap() {
     cat > "$TEST_TMP/fakebin/bwrap" <<'XEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$FAKE_DIR/bwrap.args"
+# Record only: the command after "--" is never run (a serve-mode run would start a real, unconfined
+# opencode server on the runner's own config).
+[ -z "${FAKE_BWRAP_NOEXEC:-}" ] || exit 0
 while [ $# -gt 0 ]; do
     case "$1" in
         --) shift; break ;;
@@ -131,7 +134,7 @@ test_claude_needs_the_engine_enabled_and_the_launch_files() {
 }
 test_serve_never_gets_claudes_files() {
     fake_bwrap; claude_install; claude_config; claude_project
-    OPENCODE_SERVER_PASSWORD=x FAKE_DIR="$TEST_TMP" PATH="$TEST_TMP/fakebin:$PATH" CHARGEHAND_ETC="$TEST_TMP/etc" \
+    OPENCODE_SERVER_PASSWORD=x FAKE_BWRAP_NOEXEC=1 FAKE_DIR="$TEST_TMP" PATH="$TEST_TMP/fakebin:$PATH" CHARGEHAND_ETC="$TEST_TMP/etc" \
         timeout 10 bash "$SCRIPT" </dev/null >/dev/null 2>&1
     if [ ! -f "$TEST_TMP/bwrap.args" ]; then echo "  skip  serve did not reach bwrap here (no podman socket)"; return; fi
     assert_eq "no Claude state, install or exchange in the OpenCode server's sandbox" \

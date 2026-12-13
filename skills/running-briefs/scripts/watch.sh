@@ -14,7 +14,8 @@
 # A sandbox-Claude brief (its state folder's "engine" file says claude-sandbox) is watched from its
 # stream.jsonl and claude.pid, not the server: 0 a final result event that is a success; 9 a result
 # that is an error, the run gone with no result, or a rate-limit or authentication error event
-# (each reported once); 7 no new stream line for M minutes while the run lives.
+# (each reported once; a run that ends with a success result recovered from them, so they do not
+# count then); 7 no new stream line for M minutes while the run lives.
 set -uo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
