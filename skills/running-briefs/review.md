@@ -18,6 +18,6 @@ You are the **reviewer** for brief {TAG}: one fresh review of branch `{BRANCH}` 
 - **Important:** a test that does not measure what it claims, a broken edge case, or a maintainability problem that will bite.
 - **Minor:** anything else.
 
-Each finding: file:line, what, why, and what would fix it.
+Each finding: an ID (C1, C2 … for Critical, I1 … for Important, M1 … for Minor), file:line, what, why, and what would fix it.
 
 **Final message** (your report, not a file): the findings, the tests you ran with their verbatim summary lines, and "Ready to merge: yes/no".

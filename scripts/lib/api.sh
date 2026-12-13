@@ -153,3 +153,35 @@ oc_busy_session_ids() {
 oc_newest_first() {
     jq -c 'if (.data | type) == "array" then .data |= sort_by(-(.time.created // 0 | tonumber? // 0)) else . end'
 }
+
+# oc_final_text: the text parts of the newest assistant reply since the last prompt, from a
+# message-list response on stdin (any order), joined by newlines; empty when there is none.
+# An assistant message carries its parts in "content" ({type: "text", text}, "reasoning", "tool"),
+# per OpenCode's Session.Message.Assistant schema (read from the binary, not checked live).
+oc_final_text() {
+    oc_newest_first | jq -r '.data | if type == "array" then . else [] end
+        | (map(.type) | index("user")) as $u | .[0:$u]
+        | map(select(.type == "assistant")) | first // {}
+        | [(.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
+}
+
+# oc_reply_text: the text parts of every assistant message since the last prompt, oldest first,
+# joined by newlines: a whole reply even when tool calls split it over several messages (a review
+# report that checked a file midway). Empty when there is none.
+oc_reply_text() {
+    oc_newest_first | jq -r '.data | if type == "array" then . else [] end
+        | (map(.type) | index("user")) as $u | .[0:$u]
+        | map(select(.type == "assistant")) | reverse
+        | [.[] | (.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
+}
+
+# oc_has_tool_calls_as_text: whether the text on stdin holds a tool call written as text (a model
+# that wrote its calls instead of making them, seen with MiMo): a "<tool_call>" tag followed, after
+# white space, by "{" or "</tool_call>". A report that merely quotes the tag in prose does not count.
+oc_has_tool_calls_as_text() {
+    # The pattern sits in a variable: unquoted there, "<" and ">" are plain characters (a "\<" in
+    # the [[ ]] itself reads like GNU's word anchor, though bash quotes it to a literal).
+    local text re='<tool_call>[[:space:]]*([{]|</tool_call>)'; text="$(cat)"
+    [[ "$text" =~ $re ]]
+}
+

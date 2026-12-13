@@ -9,7 +9,8 @@
 #  10 the brief's messages could not be read for 3 polls (not on the server, empty, or the
 #     message list fails): the watcher is blind, not the brief quiet
 #   9 the brief's own session ended in an error (provider 402/quota/auth ...) or went idle with
-#     an outcome that is not a success: never verify; show the message
+#     an outcome that is not a success, or with a final message holding tool calls written as
+#     text ("<tool_call>"): never verify; show the message
 set -uo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
@@ -132,6 +133,11 @@ while :; do
                     fi
                 fi
                 if [ -n "$idle" ]; then
+                    # A model that writes its tool calls as plain text (seen with MiMo) goes idle as
+                    # "succeeded" without having run them: the brief did not finish.
+                    if oc_final_text <<<"$msgs" | oc_has_tool_calls_as_text; then
+                        say "$tag BRIEF SESSION ERROR (idle, outcome=$idle): final message holds tool calls written as text; prompt the session to continue with real tool calls"; exit 9
+                    fi
                     case "$idle" in
                         succeeded|success|completed) say "$tag IDLE: outcome=$idle"; exit 0 ;;
                         *) say "$tag BRIEF SESSION ERROR: idle with outcome=$idle (not a success; read the last messages)"; exit 9 ;;
