@@ -7,7 +7,8 @@ MODELS='{"subscriptions": {"go": {}, "km": {}},
 SID=11111111-2222-3333-4444-555555555555
 g() { git -c init.defaultBranch=main "$@"; }
 # The owner's repo with the brief on brief/07a; sudo and the launcher are fakes: sudo drops
-# "-n -u <user>" and runs the rest, the launcher records its arguments and plays $FAKE_STREAM.
+# "-n -u <user>" and runs the rest, the launcher records its arguments, plays $FAKE_STREAM and reads
+# its first message from the FIFO.
 setup_project() {
     g init -q "$HOME/repo"; g -C "$HOME/repo" commit -q --allow-empty -m base
     g -C "$HOME/repo" switch -q -c brief/07a; mkdir -p "$HOME/repo/docs"; echo "# Brief" > "$HOME/repo/docs/07a.md"
@@ -25,12 +26,16 @@ XEOF
     cat > "$TEST_TMP/launcher" <<'XEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$FAKE_DIR/launcher.args"; echo -- >> "$FAKE_DIR/launcher.args"
-cat "$FAKE_STREAM"; sleep "${FAKE_SLEEP:-0}"
+cat "$FAKE_STREAM"
+# As the real run: its first message arrives as a stream-json line on the FIFO.
+if [ -n "${FAKE_READ_ALL:-}" ]; then timeout 20 cat < "$FAKE_FIFO" > "$FAKE_DIR/all.messages"; exit 0; fi
+timeout 10 head -n1 < "$FAKE_FIFO" > "$FAKE_DIR/first.message"
+sleep "${FAKE_SLEEP:-0}"
 XEOF
     chmod +x "$TEST_TMP/bin/sudo" "$TEST_TMP/launcher"
     printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}" '{"type":"assistant"}' > "$TEST_TMP/stream"
 }
-start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT="${CLAUDE_INIT_WAIT:-5}" \
+start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" FAKE_FIFO="$TEST_TMP/exchange/07a/input" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT="${CLAUDE_INIT_WAIT:-5}" \
           CHARGEHAND_SHARE=/usr/local/share/chargehand bash "$SCRIPT" --project demo --tag 07a --brief docs/07a.md --no-push "$@"; }
 D() { echo "$HARNESS_STATE_DIR/demo/briefs/07a"; }
 
@@ -126,5 +131,50 @@ test_needs_a_claude_sandbox_implementer_and_the_exchange_folder() {
     rm -rf "$TEST_TMP/exchange"
     out="$(start --role implementer=claude-sandbox/sonnet 2>&1)"; assert_eq "no exchange folder: exit 2" "$?" "2"
     assert_contains "says setup" "$out" "re-run setup-agent-user.sh"
+}
+# The message channel: the launch message is the first stream-json line on the FIFO; claude-send.sh
+# adds more; --stop closes the channel and the run reads end-of-input.
+SEND="$HARNESS_ROOT/skills/running-briefs/scripts/claude-send.sh"
+send() { bash "$SEND" --project demo --tag 07a "$@"; }
+test_the_launch_message_goes_through_the_fifo() {
+    setup_project
+    FAKE_SLEEP=2 start >/dev/null 2>&1; assert_eq "exit 0" "$?" "0"
+    f="$TEST_TMP/exchange/07a/input"
+    if [ -p "$f" ]; then ok "a FIFO"; else fail "a FIFO"; fi
+    assert_eq "readable by the agent, writable only by the owner" "$(stat -c %a "$f")" "644"
+    assert_eq "a user message line" "$(jq -r '[.type, .message.role] | join(" ")' "$TEST_TMP/first.message")" "user user"
+    assert_contains "the launch message" "$(jq -r .message.content "$TEST_TMP/first.message")" "docs/07a.md"
+    assert_eq "recorded once" "$(wc -l < "$(D)/sent.jsonl")" "1"
+    assert_eq "recorded text = launch.txt" "$(jq -r .text "$(D)/sent.jsonl")" "$(cat "$(D)/launch.txt")"
+    { read -r hp; read -r _; } < "$(D)/input.pid"
+    if [ -e "/proc/$hp" ]; then ok "holder runs with the run"; else fail "holder runs with the run"; fi
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+    for _ in $(seq 80); do [ -e "/proc/$hp" ] || break; sleep 0.1; done
+    if [ -e "/proc/$hp" ]; then fail "holder ends with the run"; kill "$hp"; else ok "holder ends with the run"; fi
+}
+test_send_adds_messages_and_stop_ends_the_run() {
+    setup_project
+    FAKE_READ_ALL=1 start >/dev/null 2>&1; assert_eq "launch: exit 0" "$?" "0"
+    out="$(send --text 'Fix finding 1: "quotes", $(no) `subst`' 2>&1)"; assert_eq "send: exit 0" "$?" "0"
+    assert_contains "says which" "$out" "sent message 2 to 07a"
+    out="$(send --stop 2>&1)"; assert_eq "stop: exit 0" "$?" "0"; assert_contains "says so" "$out" "closed the message channel"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+    if [ -e "/proc/$pid" ]; then fail "the run read end-of-input and ended"; else ok "the run read end-of-input and ended"; fi
+    assert_eq "two lines reached the run" "$(wc -l < "$TEST_TMP/all.messages")" "2"
+    assert_eq "the follow-up, verbatim" "$(sed -n 2p "$TEST_TMP/all.messages" | jq -r .message.content)" 'Fix finding 1: "quotes", $(no) `subst`'
+    assert_eq "both recorded" "$(wc -l < "$(D)/sent.jsonl")" "2"
+    if [ -e "$(D)/stopped" ]; then ok "stop recorded"; else fail "stop recorded"; fi
+    out="$(send --text again 2>&1)"; assert_eq "after the run: refused" "$?" "2"; assert_contains "says why" "$out" "the run is not going"
+}
+test_send_refuses_bad_use() {
+    setup_project
+    out="$(send --text x 2>&1)"; assert_eq "no sandbox-Claude brief: exit 2" "$?" "2"; assert_contains "says why" "$out" "not a sandbox-Claude brief"
+    out="$(send 2>&1)"; assert_eq "nothing to send: exit 2" "$?" "2"; assert_contains "says so" "$out" "exactly one of"
+    out="$(send --text x --stop 2>&1)"; assert_eq "two at once: exit 2" "$?" "2"
+    FAKE_READ_ALL=1 start >/dev/null 2>&1
+    out="$(send --text '   ' 2>&1)"; assert_eq "empty: exit 2" "$?" "2"; assert_contains "says so" "$out" "empty"
+    send --stop >/dev/null 2>&1
+    out="$(send --text late 2>&1)"; assert_eq "channel closed: exit 2" "$?" "2"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
 }
 run_tests

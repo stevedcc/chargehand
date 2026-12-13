@@ -47,7 +47,7 @@ as the implementer". `start-brief.sh` refuses such an implementer.
 - **Launch:** `bash scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path>`
   (same preconditions as `start-brief.sh`: the brief committed on `brief/<tag>`; it pushes the
   target and `brief/<tag>` unless `--no-push`; `--first-instance`, `--extra`, `--dry-run`). It
-  writes `prompt.md` (the launch message: brief, E2E range, model pin) and `system.md` (the
+  makes the message FIFO `input`, writes `prompt.md` (the launch message: brief, E2E range, model pin; a record) and `system.md` (the
   installed rules with the Claude addendum `implementer/sandbox-claude-rules.md`) to the exchange
   folder, starts `chargehand-sandbox --claude` detached as the agent user, and records in the
   brief's state folder `engine` (`claude-sandbox`), `claude.pid` (PID and start time),
@@ -55,9 +55,16 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   stream's init event; it prints it). The launcher makes the worktree `.worktrees/<tag>` in the
   agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; it
   runs no reviews.
+- **The run is interactive:** it reads its messages from the FIFO, the launch message first, and
+  after each turn waits for the next. `bash scripts/claude-send.sh --project <p> --tag <tag> --text
+  "<message>"` (or `--file <path>`) sends one: findings to fix, an answer, "continue" when a turn
+  ended early. It reaches the run after its current tool calls, or starts a new turn. Restart the
+  watcher after sending. `claude-send.sh ... --stop` closes the channel when the brief is done:
+  the run finishes what it started and exits. Close it before resuming or relaunching.
 - **Watch:** `watch.sh` as for any brief (the `engine` file switches it to the stream; no server
-  needed): 0 = a final `result` event that is a success; 9 = a `result` that is an error, the run
-  gone with no `result`, a final result holding `<tool_call>` text, or a rate-limit (`rate_limit_event`
+  needed): 0 = the turn ended with a success `result` and every message sent has had its turn (the
+  run waits for a message, or has ended after `--stop`); 9 = a `result` that is an error, the run
+  gone before answering its last message, a final result holding `<tool_call>` text, or a rate-limit (`rate_limit_event`
   rejected) or authentication error event, its message in the report (each event reported once);
   a run that ends with a success `result` recovered from such events, so they do not count then;
   7 = no new stream line for the stall threshold while the run lives. Never verify after a 9.
@@ -71,7 +78,8 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
   Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
   After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch`.
-- **Resume** (findings to fix, or after an error or quota stop): `bash
+- **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
+  `claude-send.sh`): `bash
   scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
   "<findings, verbatim>"`. It refuses while the run lives, runs `claude --resume <sid>` in the same
   worktree, and keeps the earlier run as `stream.jsonl.prev<n>`, `stderr.log.prev<n>`,

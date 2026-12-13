@@ -30,7 +30,16 @@ if [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ]; then
     # would read stdin, and a missing one would end the script under pipefail before exit 3.
     streams=(); for f in "$dir/stream.jsonl" "$dir"/stream.jsonl.prev*; do [ -f "$f" ] && streams+=("$f"); done
     model="$(cat "$dir/model.txt" 2>/dev/null || echo claude-sandbox/unknown)"
-    { [ "${#streams[@]}" -eq 0 ] || cat "${streams[@]}"; } | jq -cR 'fromjson? // empty | select(.type == "result")' \
+    # One entry per run (stream file): an interactive run has one result per turn, whose cost and
+    # modelUsage are the run's totals so far, while usage is that turn's own; so each run counts its
+    # last result, with usage summed over its turns.
+    for sf in "${streams[@]}"; do
+        jq -cR 'fromjson? // empty | select(.type == "result")' "$sf" 2>/dev/null | jq -cs 'if length == 0 then empty else
+            (last + {usage: (if any(.[]; .usage != null) then
+                (map(.usage // {}) | {input_tokens: (map(.input_tokens // 0) | add), output_tokens: (map(.output_tokens // 0) | add),
+                  cache_read_input_tokens: (map(.cache_read_input_tokens // 0) | add),
+                  cache_creation_input_tokens: (map(.cache_creation_input_tokens // 0) | add)}) else null end)}) end'
+    done \
     | jq -s --arg model "${model#claude-sandbox/}" '
         def sum(f): map(f) | add // 0;
         def r2: if . == null then null else (. * 100 | round) / 100 end;

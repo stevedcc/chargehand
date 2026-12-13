@@ -223,7 +223,7 @@ CL_INIT='{"type":"system","subtype":"init","session_id":"11111111-2222-3333-4444
 test_claude_success_result_is_exit_0() {
     write_config '{}'
     claude_brief 09c dead "$CL_INIT" '{"type":"assistant","message":{"content":[]}}' '{"type":"result","subtype":"success","is_error":false,"result":"All items done.","num_turns":12}'
-    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "says so" "$out" "09c IDLE: result=success (12 turns)"
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "says so" "$out" "09c IDLE: result=success (turn 1, 12 steps)"
     assert_eq "session id recorded from init" "$(cat "$HARNESS_STATE_DIR/demo/briefs/09c/sid")" "11111111-2222-3333-4444-555555555555"
 }
 test_claude_error_result_is_exit_9() {
@@ -238,7 +238,7 @@ test_claude_tool_calls_as_text_is_exit_9() {
 }
 test_claude_run_gone_without_result_is_exit_9() {
     claude_brief 09c dead "$CL_INIT" '{"type":"assistant","message":{"content":[]}}'
-    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says so" "$out" "gone with no result event"
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says so" "$out" "gone without a result for its last message"
     assert_contains "stderr tail" "$out" "stopped here"
 }
 test_claude_rate_limit_is_exit_9_once() {
@@ -256,6 +256,39 @@ test_claude_success_after_a_rejected_rate_limit_is_exit_0() {
 test_claude_result_that_only_quotes_the_tag_is_exit_0() {
     claude_brief 09c dead '{"type":"result","subtype":"success","is_error":false,"result":"Done; the watcher now checks for `<tool_call>` followed by a call."}'
     watch 09c >/dev/null; assert_eq "exit 0" "$?" "0"
+}
+# Interactive runs: a result ends a turn; the run waits when every message sent has had its turn.
+sent() { local d="$HARNESS_STATE_DIR/demo/briefs/$1"; : > "$d/sent.jsonl"; for _ in $(seq "$2"); do echo '{"text":"m"}' >> "$d/sent.jsonl"; done; }
+CL_OK='{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":3}'
+test_claude_turn_end_with_the_run_alive_is_idle_waiting() {
+    claude_brief 09c live "$CL_INIT" '{"type":"assistant","message":{"content":[]}}' "$CL_OK"; sent 09c 1
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "waits for a message" "$out" "09c IDLE: result=success (turn 1, 3 steps); the run waits for a message"
+}
+test_claude_a_message_not_yet_answered_is_busy() {
+    claude_brief 09c live "$CL_INIT" "$CL_OK"; sent 09c 2
+    watch 09c >/dev/null; assert_eq "still running" "$?" "1"
+}
+test_claude_second_turn_answered_is_idle() {
+    claude_brief 09c live "$CL_INIT" "$CL_OK" '{"type":"assistant","message":{"content":[]}}' "$CL_OK"; sent 09c 2
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "turn 2" "$out" "(turn 2,"
+}
+test_claude_a_turn_after_the_last_result_is_busy() {
+    # A background task's notification started another turn after the reply to the only message.
+    claude_brief 09c live "$CL_INIT" "$CL_OK" '{"type":"assistant","message":{"content":[]}}'; sent 09c 1
+    watch 09c >/dev/null; assert_eq "still running" "$?" "1"
+}
+test_claude_an_error_an_earlier_turn_recovered_from_does_not_count() {
+    claude_brief 09c live "$CL_INIT" '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1}}' \
+        "$CL_OK" '{"type":"assistant","message":{"content":[]}}'; sent 09c 2
+    watch 09c >/dev/null; assert_eq "busy, not exit 9" "$?" "1"
+}
+test_claude_run_gone_before_answering_its_last_message_is_exit_9() {
+    claude_brief 09c dead "$CL_INIT" "$CL_OK"; sent 09c 2
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says which" "$out" "without a result for its last message (1 result(s), 2 message(s))"
+}
+test_claude_stopped_run_after_its_last_turn_is_idle_ended() {
+    claude_brief 09c dead "$CL_INIT" "$CL_OK"; sent 09c 1
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "ended" "$out" "the run has ended"
 }
 test_claude_authentication_error_is_exit_9() {
     claude_brief 09c live "$CL_INIT" '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Invalid API key · Please run /login"}]}}'

@@ -5,7 +5,10 @@
 # addition (the brief's launch message; the installed implementer rules with their Claude addendum)
 # to the exchange folder, starts the launcher's --claude form detached, and records its state under
 # ~/.local/state/chargehand: engine, claude.pid (PID and start time), stream.jsonl (stdout),
-# stderr.log, launch.txt, and sid (the session id from the stream's init event).
+# stderr.log, launch.txt, sid (the session id from the stream's init event), and the message channel
+# (scripts/lib/claude.sh): input.pid, sent.jsonl. The run is interactive: it reads its messages from
+# the FIFO input in the exchange folder, the launch message first; after each turn it waits for the
+# next (claude-send.sh) until the channel is closed (claude-send.sh --stop).
 # Usage: start-sandbox-claude-brief.sh --project <name> --tag <tag> --brief <path in repo>
 #        [--role implementer=claude-sandbox/<model>] [--first-instance K] [--extra <text>]
 #        [--no-push] [--resume] [--dry-run]
@@ -19,7 +22,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
-for lib in harness models render; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
+for lib in harness models render claude; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
 project= tag= brief= extra= first= push=1 dry=0 resume=0 relaunch=0; roles=()
 while [ $# -gt 0 ]; do
@@ -33,7 +36,7 @@ while [ $# -gt 0 ]; do
         --no-push) push=0; shift ;;
         --resume) resume=1; shift ;;
         --dry-run) dry=1; shift ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -137,12 +140,14 @@ xdir="$xroot/$tag"
   printf '%s\n' "$msg" > "$xdir/prompt.md.$$" && mv -f "$xdir/prompt.md.$$" "$xdir/prompt.md" || exit 1
   printf '%s\n' "$system" > "$xdir/system.md.$$" && mv -f "$xdir/system.md.$$" "$xdir/system.md" || exit 1 ) \
     || die "could not write the launch files in $xdir"
+# The message channel: the launch message goes through it first, follow-ups with claude-send.sh.
+claude_make_fifo "$xdir"
 
 mkdir -p "$dir"
 if [ "$resume" -eq 1 ] || [ "$relaunch" -eq 1 ]; then
     # Keep the earlier run: its stream (cost, the record of what happened) and the way back to it.
     k=1; while [ -e "$dir/stream.jsonl.prev$k" ] || [ -e "$dir/sid.prev$k" ]; do k=$((k + 1)); done
-    for f in stream.jsonl stderr.log sid launch.txt; do
+    for f in stream.jsonl stderr.log sid launch.txt sent.jsonl; do
         if [ -e "$dir/$f" ]; then mv "$dir/$f" "$dir/$f.prev$k"; fi
     done
     if [ "$resume" -eq 1 ]; then
@@ -155,7 +160,7 @@ printf '%s\n' claude-sandbox > "$dir/engine"
 printf '%s\n' "$brief" > "$dir/brief.txt"
 printf '%s\n' "$msg" > "$dir/launch.txt"
 printf '%s\n' "$impl" > "$dir/model.txt"
-rm -f "$dir/seen-errors"
+rm -f "$dir/seen-errors" "$dir/stopped" "$dir/sent.jsonl"
 : > "$dir/stream.jsonl"
 
 # Detached: its own session (setsid), no terminal, no shell job; the run outlives this script.
@@ -168,6 +173,9 @@ pid=$!
 st="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20 || true)"
 ( umask 077; printf '%s\n%s\n' "$pid" "${st:-gone}" > "$dir/claude.pid.$$" ) && mv -f "$dir/claude.pid.$$" "$dir/claude.pid"
 echo "chargehand: started the sandbox-Claude run of $tag on $impl (PID $pid); stream in $dir/stream.jsonl" >&2
+# The holder keeps the channel open while the run lives; then the launch message, the first line.
+claude_hold "$dir" "$xdir"
+claude_send "$dir" "$xdir" "$msg" || die "could not send the launch message to the run of $tag"
 
 wait_s="${CLAUDE_INIT_WAIT:-60}" t=0
 while :; do

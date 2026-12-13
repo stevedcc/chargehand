@@ -71,15 +71,27 @@ say() { echo "[$(( ($(date +%s) - start) / 60 )) min] $*" | agent_text; }   # me
 # check_claude TAG: one look at a sandbox-Claude brief; exits when something needs the orchestrator.
 # Lines are parsed one by one (fromjson?), so a line still being written is skipped, not fatal.
 check_claude() {
-    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res ok pid st alive=0 age
+    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res ok pid st alive=0 age nres nsent last idle from
     if [ ! -s "$d/sid" ]; then
         s="$(jq -rR 'fromjson? // empty | select(.type == "system" and .subtype == "init") | .session_id // empty' "$f" 2>/dev/null | head -1)"
         if [[ "$s" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then printf '%s\n' "$s" > "$d/sid"; fi
     fi
     res="$(jq -cR 'fromjson? // empty | select(.type == "result")' "$f" 2>/dev/null | tail -1)"
-    # A run that ended with a success result recovered from whatever went wrong on the way (a
+    # The run is interactive: one result per turn, one turn (at least) per message sent. It waits for
+    # the next message when its last event is a result and every message sent has had its turn (a
+    # background task's notification can start an extra turn, so more results than messages is fine).
+    # A run from before the message channel has no sent.jsonl: its one message was the launch.
+    nres="$(jq -cR 'fromjson? // empty | select(.type == "result") | 1' "$f" 2>/dev/null | wc -l)"
+    nsent=1; [ ! -f "$d/sent.jsonl" ] || nsent="$(wc -l < "$d/sent.jsonl")"
+    last="$(jq -rR 'fromjson? // empty | .type // empty' "$f" 2>/dev/null | tail -1)"
+    idle=0; [ "$last" = result ] && [ "$nres" -ge "$nsent" ] && idle=1
+    # A turn that ended with a success result recovered from whatever went wrong on the way (a
     # rejected rate-limit event it waited out, a retry that then worked): its errors do not count.
-    ok=0; [ -z "$res" ] || ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null || ok=1
+    # Errors count only in the current turn: the lines after the last result (an earlier turn that
+    # recovered from them ended with its own result). Quotes inside JSON strings are escaped, so a
+    # bare "type":"result" is a result event.
+    from="$(grep -n '"type":"result"' "$f" 2>/dev/null | tail -1 | cut -d: -f1)"; from=$(( ${from:-0} + 1 ))
+    ok=0; [ "$idle" -eq 0 ] || ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null || ok=1
     # Rate-limit and authentication errors: a rejected rate_limit_event, an assistant message that
     # carries an error, an API retry because of authentication or billing. Each once (keyed by the
     # line), with its message.
@@ -97,21 +109,26 @@ check_claude() {
               {event: "assistant error", error: .error, message: ([.message.content[]? | select(.type == "text") | .text] | join(" ") | .[0:400])}
           elif .type == "system" and .subtype == "api_retry" and ((.error // "") | tostring | test("auth|billing"; "i")) then
               {event: "api retry", error: .error, status: .error_status, attempt}
-          else empty end' "$f" 2>/dev/null)
-    if [ -n "$res" ]; then
-        if jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null; then
+          else empty end' < <(tail -n +"$from" "$f") 2>/dev/null)
+    if [ -f "$d/claude.pid" ] && { read -r pid; read -r st; } < "$d/claude.pid" && [[ "$pid" =~ ^[0-9]+$ ]] \
+            && [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ]; then alive=1; fi
+    if [ "$idle" -eq 1 ]; then
+        if [ "$ok" -eq 1 ]; then
             # The <tool_call>-as-text failure applies to any model that writes its calls as text.
             if jq -r '.result // "" | tostring' <<<"$res" | oc_has_tool_calls_as_text; then
                 say "$tag BRIEF SESSION ERROR (result success): final message holds tool calls written as text; resume the session to continue with real tool calls"; exit 9
             fi
-            say "$tag IDLE: result=success ($(jq -r '"\(.num_turns // "?") turns"' <<<"$res"))"; exit 0
+            if [ "$alive" -eq 1 ]; then
+                say "$tag IDLE: result=success (turn $nres, $(jq -r '"\(.num_turns // "?") steps"' <<<"$res")); the run waits for a message (claude-send.sh), or --stop to end it"
+            else
+                say "$tag IDLE: result=success (turn $nres, $(jq -r '"\(.num_turns // "?") steps"' <<<"$res")); the run has ended"
+            fi
+            exit 0
         fi
         say "$tag BRIEF SESSION ERROR: result $(jq -c '{subtype, is_error, result: ((.result // "") | tostring | .[0:400]), errors}' <<<"$res")"; exit 9
     fi
-    if [ -f "$d/claude.pid" ] && { read -r pid; read -r st; } < "$d/claude.pid" && [[ "$pid" =~ ^[0-9]+$ ]] \
-            && [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ]; then alive=1; fi
     if [ "$alive" -eq 0 ]; then
-        say "$tag BRIEF SESSION ERROR: the run is gone with no result event; stderr.log: $(tail -3 "$d/stderr.log" 2>/dev/null | tr '\n' ' ')"; exit 9
+        say "$tag BRIEF SESSION ERROR: the run is gone without a result for its last message ($nres result(s), $nsent message(s)); stderr.log: $(tail -3 "$d/stderr.log" 2>/dev/null | tr '\n' ' ')"; exit 9
     fi
     age=$(( $(date +%s) - $(stat -c %Y "$f") ))
     if [ "$age" -ge "$stall" ]; then say "$tag STALLED: no new stream line for $(( age / 60 )) min"; exit 7; fi
