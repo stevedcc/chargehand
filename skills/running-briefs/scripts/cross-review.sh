@@ -6,15 +6,16 @@
 #        cross-review.sh --project <name> --a <review> --b <review> --second [--tip <sha or ref>]
 # <review> is a review's state folder, or its name under the project's briefs (e.g. 07a-review,
 # 07a-review-kimi), as start-review.sh writes it (sid, review-ref.txt).
-# Send (default): reads each reviewer's report (its newest reply since its last prompt; the session
-# must be idle), refuses an empty report or one holding "<tool_call>" (a model that wrote its tool
-# calls as text never finished), fills the template cross-review.md ({TIP}, {REPORT}) with the
+# Send (default): reads each reviewer's report (all its text since its last prompt, so a report that
+# a tool call split stays whole; the session must be idle), refuses an empty report or one holding
+# a tool call written as text (a model that wrote its calls as text never finished; a report that
+# only quotes "<tool_call>" is fine), fills the template cross-review.md ({TIP}, {REPORT}) with the
 # OTHER reviewer's report and prompts each session. Saves report.md, cross.txt,
 # cross-request.json and cross.sent (the prompt's user-message id) in each folder. A rerun skips a
 # reviewer whose cross.sent message is on the server (so a partial send is finished by running
 # it again) and uses that reviewer's saved report.md. --tip defaults to review-ref.txt.
 # --collect: after watch.sh reports both idle, takes each reviewer's reply to the prompt in
-# cross.sent (the newest assistant message after that user message and before any later one),
+# cross.sent (its text after that user message and before any later one),
 # saves it as cross.md (cross2.md after --second) and prints, per reviewer, its "Withdrawn" and
 # "Remaining disagreements" lists.
 # --second: the one optional follow-up, only while disagreements remain: each reviewer gets the
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
         --tip) tip="$2"; shift 2 ;;
         --collect) mode=collect; shift ;;
         --second) mode=second; shift ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -64,8 +65,14 @@ messages() { oc_api GET "/api/session/${sid[$1]}/message" || die "could not read
 
 # delivered X STAGE: X has STAGE.sent and the user message it names is on the server.
 delivered() {
-    local id; id="$(cat "${dir[$1]}/$2.sent" 2>/dev/null || true)"; [ -n "$id" ] || return 1
-    messages "$1" | jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' >/dev/null
+    local id; id="$(cat "${dir[$1]}/$2.sent" 2>/dev/null || true)"
+    if [ -z "$id" ] && [ -e "${dir[$1]}/$2.sending" ]; then
+        die "${name[$1]}: a $2 prompt was being sent when the last run stopped ($2.sending, no $2.sent), so it may have arrived: compare the session's last prompt with ${dir[$1]}/$2.txt; if it is there, write that user message's id to $2.sent, otherwise delete $2.sending, then run again"
+    fi
+    [ -n "$id" ] || return 1
+    # A failed read must not count as "not delivered": that would send the prompt a second time.
+    local m; m="$(messages "$1")" || exit 2
+    jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' <<<"$m" >/dev/null
 }
 
 # reply X [ANCHOR]: reviewer X's reply, checked; dies with the reason. Without ANCHOR the reply to
@@ -84,10 +91,10 @@ reply() {
     fi
     oc_newest_first <<<"$msgs" | jq -e '.data | (map(.type) | index("user")) as $u | .[0:$u] | any(.type == "idle")' >/dev/null \
         || die "${name[$1]} (session ${sid[$1]}) has not finished its reply to ${2:-its last prompt}: wait for watch.sh to report it"
-    text="$(oc_final_text <<<"$msgs")"
-    [ -n "${text//[[:space:]]/}" ] || die "${name[$1]} (session ${sid[$1]}): its newest reply has no text, so there is no report to use"
-    if grep -qF '<tool_call>' <<<"$text"; then
-        die "${name[$1]} (session ${sid[$1]}): its newest reply holds tool calls written as text (<tool_call>), so it never finished; prompt it to continue with real tool calls"
+    text="$(oc_reply_text <<<"$msgs")"
+    [ -n "${text//[[:space:]]/}" ] || die "${name[$1]} (session ${sid[$1]}): its reply since its last prompt has no text, so there is no report to use"
+    if oc_has_tool_calls_as_text <<<"$text"; then
+        die "${name[$1]} (session ${sid[$1]}): its reply holds tool calls written as text (<tool_call>), so it never finished; prompt it to continue with real tool calls"
     fi
     printf '%s\n' "$text"
 }
@@ -98,26 +105,53 @@ send() {
     text="$(<"$3")"; text="${text//\{TIP\}/"$tip"}"; text="${text//\{REPORT\}/"$4"}"
     printf '%s\n' "$text" > "$d/$2.txt"
     jq -n --rawfile t "$d/$2.txt" '{text: $t}' > "$d/$2-request.json"
-    id="$(oc_api POST "/api/session/${sid[$1]}/prompt" "$d/$2-request.json" | jq -r '.data.id // empty')" || id=
+    # Written before the POST: if the server takes the prompt but its answer is lost, a rerun finds
+    # this marker without $2.sent and stops, instead of sending the prompt twice.
+    : > "$d/$2.sending"
+    local resp rc=0
+    resp="$(oc_api POST "/api/session/${sid[$1]}/prompt" "$d/$2-request.json")" || rc=$?
+    # 22: the server answered with an error; 7: nothing listened. Either way the prompt did not
+    # arrive, so the marker goes. Any other failure (a timeout, a cut connection) keeps it.
+    case "$rc" in 22|7) rm -f "$d/$2.sending" ;; esac
+    id="$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)"
     [ -n "$id" ] || die "sending the $2 prompt to ${name[$1]} (session ${sid[$1]}) failed"
-    printf '%s\n' "$id" > "$d/$2.sent"
+    printf '%s\n' "$id" > "$d/$2.sent"; rm -f "$d/$2.sending"
     echo "sent ${name[$1]} ${sid[$1]} $id"
 }
 
-# section HEADING < reply: the non-empty lines under a "## HEADING" (or "**HEADING**") line.
+# section HEADING < reply: the non-empty lines under a "## HEADING" (or "**HEADING**") line, up to
+# the next "#" heading or the other section's bold heading. Other bold lines (a "**Note**") and
+# fenced code blocks stay inside the section; a heading inside a fence does not end it.
 section() {
     awk -v h="$1" '
-        /^[ \t]*#+[ \t]/ || /^[ \t]*\*\*[^*]+\*\*:?[ \t]*$/ {
-            t = $0; gsub(/[#*:]/, "", t); gsub(/^[ \t]+|[ \t]+$/, "", t)
-            on = (tolower(t) == tolower(h)); if (on) found = 1; next }
+        function norm(x) { gsub(/[#*:]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return tolower(x) }
+        /^[ \t]*(```|~~~)/ { fence = !fence; if (on) print; next }
+        !fence && (/^[ \t]*#+[ \t]/ || (/^[ \t]*\*\*[^*]+\*\*:?[ \t]*$/ && (norm($0) == "withdrawn" || norm($0) == "remaining disagreements"))) {
+            on = (norm($0) == tolower(h)); if (on) found = 1; next }
         on && NF { print }
         END { exit !found }'
+}
+
+# Each tip gets its own exchange: files from a cross-examination of an earlier tip (cross.tip) are
+# moved to round-<that tip>/, so a new round after --refetch starts clean.
+rotate_rounds() {
+for x in A B; do
+    d="${dir[$x]}"; old="$(cat "$d/cross.tip" 2>/dev/null || true)"
+    if [ -n "$old" ] && [ "$old" != "$tip" ]; then
+        r="$d/round-${old##*-}"; r="${r//[^A-Za-z0-9._\/-]/_}"; mkdir -p "$r"
+        for f in report.md cross.txt cross-request.json cross.sent cross.sending cross.md cross2.txt cross2-request.json cross2.sent cross2.sending cross2.md cross.tip; do
+            if [ -e "$d/$f" ]; then mv "$d/$f" "$r/$f"; fi
+        done
+        echo "chargehand: ${name[$x]}: the exchange about $old moved to $r" >&2
+    fi
+done
 }
 
 watch_hint() { echo "chargehand: watch both (run_in_background): watch.sh --project $project ${name[A]} ${name[B]}; then: cross-review.sh --project $project --a $a --b $b --collect" >&2; }
 
 case "$mode" in
 send)
+    rotate_rounds
     # A reviewer that already has its prompt (a rerun after a partial send) is skipped, and its
     # report comes from report.md: its session has moved on to answering.
     declare -A done_=() report=()
@@ -132,7 +166,10 @@ send)
     done
     [ -z "${done_[A]:-}" ] || [ -z "${done_[B]:-}" ] \
         || die "the cross-examination was already sent to both (cross.sent): --collect, then --second if needed"
-    for x in A B; do [ -n "${done_[$x]:-}" ] || printf '%s\n' "${report[$x]}" > "${dir[$x]}/report.md"; done
+    for x in A B; do
+        [ -n "${done_[$x]:-}" ] || printf '%s\n' "${report[$x]}" > "${dir[$x]}/report.md"
+        printf '%s\n' "$tip" > "${dir[$x]}/cross.tip"
+    done
     for x in A B; do
         o=B; [ "$x" = A ] || o=A
         if [ -n "${done_[$x]:-}" ]; then echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross.sent")"
@@ -149,7 +186,9 @@ second)
         || die "the follow-up was already sent to both: there is never more than one extra exchange; take the remaining disagreements to the owner"
     disputes=
     for x in A B; do
-        l="$(section "Remaining disagreements" < "${dir[$x]}/cross.md" | grep -viE '^[[:space:]*-]*none\.?[[:space:]]*$' || true)"
+        l="$(section "Remaining disagreements" < "${dir[$x]}/cross.md")" \
+            || die "${name[$x]}'s cross.md has no \"Remaining disagreements\" section: read ${dir[$x]}/cross.md and ask it for the section, or take its disputes to the owner"
+        l="$(grep -viE '^[[:space:]*-]*none\.?[[:space:]]*$' <<<"$l" || true)"
         [ -z "$l" ] || disputes=1
     done
     if [ -z "$disputes" ]; then echo "no remaining disagreements in either cross.md: nothing to follow up"; exit 0; fi
@@ -160,6 +199,9 @@ second)
     done
     watch_hint ;;
 collect)
+    # A follow-up that reached one reviewer only: collecting now would reprint the first round.
+    n2=0; for d in "$da" "$db"; do [ ! -e "$d/cross2.sent" ] || n2=$((n2 + 1)); done
+    [ "$n2" -ne 1 ] || die "the follow-up (--second) reached one reviewer only: run --second again to finish sending it, then --collect"
     if [ -e "$da/cross2.sent" ] && [ -e "$db/cross2.sent" ]; then stage=cross2
     elif [ -e "$da/cross.sent" ] && [ -e "$db/cross.sent" ]; then stage=cross
     else die "nothing to collect: the cross-examination was not sent to both (no cross.sent in both folders)"; fi

@@ -33,8 +33,8 @@ test_each_reviewer_gets_the_others_report() {
     assert_contains "A gets B's report" "$ta" "$REP_B"
     assert_not_contains "A does not get its own" "$ta" "$REP_A"
     assert_contains "B gets A's report" "$tb" "$REP_A"
-    assert_contains "newest message only" "$tb" "cache key"
-    assert_not_contains "not an older step" "$tb" "working on it"
+    assert_contains "the report" "$tb" "cache key"
+    assert_contains "the whole reply since the prompt, earlier steps too" "$tb" "working on it"
     assert_not_contains "text parts only" "$tb" "hidden"
     assert_contains "tip from review-ref.txt" "$ta" "review/07a-abc1234"
     assert_contains "template rules: evidence" "$ta" '"I don'"'"'t think so" is not evidence'
@@ -60,7 +60,10 @@ test_a_report_with_tool_calls_as_text_is_refused() {
     assert_eq "nothing sent to either" "$(requests | jq -r 'select(.method == "POST") | .path' | wc -l)" "0"
 }
 test_an_empty_report_is_refused() {
-    setup_two; msgs ses_a '   '
+    setup_two
+    fixture GET /api/session/ses_a/message '{"data": [{"type": "user", "id": "u1", "time": {"created": 10}},
+        {"type": "assistant", "id": "a2", "time": {"created": 30}, "content": [{"type": "reasoning", "text": "hidden"}, {"type": "text", "text": "   "}]},
+        {"type": "idle", "outcome": "succeeded", "time": {"created": 40}}]}'
     out="$(cross 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says which" "$out" "07a-review (session ses_a)"
     assert_contains "says why" "$out" "no text"
 }
@@ -208,5 +211,85 @@ test_a_sent_file_whose_prompt_never_arrived_is_resent() {
     out="$(cross 2>/dev/null)"; assert_eq "exit 0" "$?" "0"
     assert_contains "A sent again" "$out" "sent 07a-review ses_a msg_pa"
     assert_eq "new id recorded" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/cross.sent")" "msg_pa"
+}
+test_a_report_that_only_quotes_the_tag_is_used() {
+    setup_two; msgs ses_b 'B1 Minor: the watcher matches `<tool_call>` as a bare substring.'
+    cross >/dev/null 2>&1; assert_eq "exit 0" "$?" "0"
+    assert_contains "A gets it" "$(sent_text ses_a)" 'matches `<tool_call>` as a bare substring'
+}
+test_collect_refuses_a_follow_up_that_reached_one_reviewer() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"; cross --collect >/dev/null 2>&1
+    rm "$API_DIR/fixtures/POST/api/session/ses_b/prompt.json"
+    cross --second >/dev/null 2>&1; assert_eq "B's follow-up fails" "$?" "2"
+    out="$(cross --collect 2>&1)"; assert_eq "collect refused" "$?" "2"
+    assert_contains "says rerun --second" "$out" "reached one reviewer only: run --second again"
+    assert_eq "no .sending left after a refused POST" "$(ls "$HARNESS_STATE_DIR/demo/briefs/07a-review-kimi/cross2.sending" 2>/dev/null)" ""
+}
+test_a_send_whose_answer_was_lost_is_not_repeated() {
+    setup_two; d="$HARNESS_STATE_DIR/demo/briefs/07a-review-kimi"
+    # A run that stopped after the POST went out but before its answer came back.
+    : > "$d/cross.sending"
+    out="$(cross 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says how to check" "$out" "may have arrived: compare the session's last prompt"
+    assert_eq "nothing sent" "$(requests | jq -r 'select(.method == "POST") | .path' | wc -l)" "0"
+}
+test_a_new_tip_starts_a_new_exchange() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"; cross --collect >/dev/null 2>&1
+    d="$HARNESS_STATE_DIR/demo/briefs"
+    for r in 07a-review 07a-review-kimi; do echo review/07a-def5678 > "$d/$r/review-ref.txt"; done
+    msgs ses_a "A2 Minor: new tip."; msgs ses_b "B2 Minor: new tip."
+    fixture POST /api/session/ses_a/prompt '{"data": {"id": "msg_pa2"}}'; fixture POST /api/session/ses_b/prompt '{"data": {"id": "msg_pb2"}}'
+    out="$(cross 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_contains "says where the old one went" "$out" "the exchange about review/07a-abc1234 moved to"
+    assert_eq "old reply kept" "$(cat "$d/07a-review/round-abc1234/cross.md")" "$CROSS_A"
+    assert_eq "new prompt recorded" "$(cat "$d/07a-review/cross.sent")" "msg_pa2"
+    assert_contains "new report sent" "$(sent_text ses_b)" "A2 Minor: new tip."
+}
+test_a_report_split_by_a_tool_call_is_sent_whole() {
+    setup_two
+    fixture GET /api/session/ses_a/message '{"data": [
+        {"type": "idle", "outcome": "succeeded", "time": {"created": 40}},
+        {"type": "assistant", "id": "a3", "time": {"created": 35}, "content": [{"type": "text", "text": "Confirmed at :12."}]},
+        {"type": "assistant", "id": "a2", "time": {"created": 30}, "content": [{"type": "text", "text": "A1 Critical: cache key ignores the locale. Let me look again."}, {"type": "tool", "tool": "read"}]},
+        {"type": "user", "id": "u1", "time": {"created": 10}}]}'
+    cross >/dev/null 2>&1; assert_eq "exit 0" "$?" "0"
+    tb="$(sent_text ses_b)"
+    assert_contains "the finding before the tool call" "$tb" "A1 Critical: cache key ignores the locale."
+    assert_contains "and the part after it" "$tb" "Confirmed at :12."
+}
+test_second_never_resends_when_the_messages_cannot_be_read() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"; cross --collect >/dev/null 2>&1
+    cross --second >/dev/null 2>&1
+    n="$(requests | jq -r 'select(.path == "/api/session/ses_a/prompt") | .path' | wc -l)"
+    rm "$API_DIR/fixtures/GET/api/session/ses_a/message.json"
+    out="$(cross --second 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says it could not read" "$out" "could not read the messages of 07a-review"
+    assert_eq "A not prompted again" "$(requests | jq -r 'select(.path == "/api/session/ses_a/prompt") | .path' | wc -l)" "$n"
+}
+test_second_refuses_a_cross_reply_without_the_disagreements_section() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b 'A1: agree.'; cross --collect >/dev/null 2>&1
+    out="$(cross --second 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says which section" "$out" "07a-review-kimi's cross.md has no \"Remaining disagreements\" section"
+}
+test_section_keeps_bold_notes_and_fenced_headings() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"
+    cross_reply ses_b 'x
+## Withdrawn
+B1, fixed already.
+**Note**
+B2, also withdrawn.
+```
+# not a heading
+```
+## Remaining disagreements
+none'
+    out="$(cross --collect 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_contains "after a bold note" "$out" "  B2, also withdrawn."
+    assert_contains "fence kept inside" "$out" "  # not a heading"
 }
 run_tests

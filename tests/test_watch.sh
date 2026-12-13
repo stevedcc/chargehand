@@ -54,6 +54,10 @@ test_idle_with_a_normal_final_message_is_exit_0() {
     healthy; text_reply 'All items done; tests pass.'
     out="$(watch 07a)"; assert_eq "exit 0" "$?" "0"; assert_contains "idle" "$out" "07a IDLE: outcome=succeeded"
 }
+test_a_report_that_only_quotes_the_tag_is_exit_0() {
+    healthy; text_reply 'Done. The watcher now exits 9 when the final text holds `<tool_call>` followed by a call.'
+    out="$(watch 07a)"; assert_eq "exit 0" "$?" "0"; assert_contains "idle" "$out" "07a IDLE: outcome=succeeded"
+}
 test_tool_call_text_before_the_last_prompt_does_not_count() {
     healthy; local n; n=$(now_ms)
     fixture GET /api/session/s1/message "$(jq -nc --argjson n "$n" '{data: [
