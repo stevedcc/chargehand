@@ -62,7 +62,7 @@ init_sid() {
 if [ "$resume" -eq 1 ]; then
     [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ] \
         || die "brief $tag is not a sandbox-Claude brief ($dir/engine); an OpenCode brief resumes with start-brief.sh --resume"
-    run_alive && die "brief $tag's run is still going (claude.pid); let it finish or wait for the watcher"
+    run_alive && die "brief $tag's run is still going (claude.pid): close its channel first (claude-send.sh --project $project --tag $tag --stop), then wait for the watcher"
     prev="$(cat "$dir/sid" 2>/dev/null || true)"
     [ -n "$prev" ] || prev="$(init_sid "$dir/stream.jsonl")"
     [[ "$prev" =~ $UUID_RE ]] || die "brief $tag has no session id to resume (sid, or an init event in stream.jsonl); launch it without --resume"
@@ -73,7 +73,7 @@ elif [ -e "$dir/engine" ] || [ -s "$dir/sid" ]; then
     # session to resume: launching again is the way on (its files are kept as *.prev<n>, below).
     # Anything else was launched already.
     [ ! -s "$dir/sid" ] && ! [[ "$(init_sid "$dir/stream.jsonl")" =~ $UUID_RE ]] && ! run_alive \
-        || die "brief $tag was launched already ($dir); to continue it use --resume"
+        || die "brief $tag was launched already ($dir); to talk to a live run use claude-send.sh, to continue an ended one use --resume (close a live run first with claude-send.sh --stop)"
     relaunch=1
 fi
 
@@ -175,7 +175,12 @@ st="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20 || true)"
 echo "chargehand: started the sandbox-Claude run of $tag on $impl (PID $pid); stream in $dir/stream.jsonl" >&2
 # The holder keeps the channel open while the run lives; then the launch message, the first line.
 claude_hold "$dir" "$xdir"
-claude_send "$dir" "$xdir" "$msg" || exit 2
+# A launch message that does not reach the run ends it (closing the channel lets it through to
+# end-of-input even if it never opened the FIFO); the wait below then reports why it ended.
+if ! claude_send "$dir" "$xdir" "$msg" 2>"$dir/send.err"; then
+    echo "chargehand: the launch message did not reach the run: $(agent_text < "$dir/send.err")" >&2
+    claude_stop "$dir" "$xdir"
+fi
 
 wait_s="${CLAUDE_INIT_WAIT:-60}" t=0
 while :; do

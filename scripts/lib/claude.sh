@@ -8,7 +8,8 @@
 #
 # State in the brief's folder: claude.pid (the run: PID and start time), input.pid (the holder: PID
 # and start time), sent.jsonl (one line per message sent: time and text, the launch message first),
-# stopped (the channel was closed on purpose).
+# stopped (the channel was closed on purpose), broken (a write was cut off: the run may hold part of
+# a line, so nothing more is sent; --stop and resume).
 
 # _claude_same_proc PIDFILE: whether the process PIDFILE names (PID, start time) is still running.
 _claude_same_proc() {
@@ -41,40 +42,53 @@ claude_hold() {
     ( umask 077; printf '%s\n%s\n' "$hp" "${hst:-gone}" > "$1/input.pid.$$" ) && mv -f "$1/input.pid.$$" "$1/input.pid"
 }
 
-# CLAUDE_MESSAGE_MAX: the longest message line claude_send writes (bytes), well under a pipe's
-# 64 KiB, so a run that reads at all takes it whole and a bounded write never stops mid-line.
+# CLAUDE_MESSAGE_MAX: the longest message line claude_send writes (bytes), under a pipe's 64 KiB.
+# CLAUDE_SEND_TIMEOUT: how long a write may wait for the run to read (seconds).
 CLAUDE_MESSAGE_MAX=49152
+: "${CLAUDE_SEND_TIMEOUT:=60}"
 
 # claude_send DIR XDIR TEXT: write TEXT as one user message to the run's FIFO and record it in
 # sent.jsonl (mode 600). One writer at a time (a lock in DIR). Returns 2 with the reason on stderr
 # when the run is gone, the channel is closed, the message is too long or the write fails; callers
 # check its status.
 claude_send() {
-    local d="$1" x="$2" text="$3" line
+    local d="$1" x="$2" text="$3" line bytes
     claude_run_alive "$d" || { echo "chargehand: the run is not going (claude.pid): resume it with start-sandbox-claude-brief.sh --resume" >&2; return 2; }
+    [ ! -e "$d/broken" ] || { echo "chargehand: the run's message channel is broken (a write was cut off; the run may hold part of a line): claude-send.sh --stop, then resume" >&2; return 2; }
     claude_channel_open "$d" || { echo "chargehand: the run's message channel is closed (input.pid): the run is finishing; resume it afterwards" >&2; return 2; }
     { [ -p "$x/input" ] && [ ! -L "$x/input" ]; } || { echo "chargehand: no FIFO $x/input" >&2; return 2; }
-    line="$(jq -cn --arg t "$text" '{type: "user", message: {role: "user", content: $t}}')"
-    [ "${#line}" -le "$CLAUDE_MESSAGE_MAX" ] \
-        || { echo "chargehand: the message is too long (${#line} bytes as JSON, at most $CLAUDE_MESSAGE_MAX): put the details in a file in the brief's branch and point to it" >&2; return 2; }
+    # The text goes to jq on stdin, never as an argument (no argument-length limit, no empty line).
+    line="$(printf '%s' "$text" | jq -cRs '{type: "user", message: {role: "user", content: .}}')" \
+        || { echo "chargehand: could not encode the message" >&2; return 2; }
+    bytes="$(printf '%s' "$line" | wc -c)"
+    [ -n "$line" ] && [ "$bytes" -le "$CLAUDE_MESSAGE_MAX" ] \
+        || { echo "chargehand: the message is too long ($bytes bytes as JSON, at most $CLAUDE_MESSAGE_MAX): put the details in a file in the brief's branch and point to it" >&2; return 2; }
     exec 9>"$d/send.lock"
     flock -w 30 9 || { exec 9>&-; echo "chargehand: another message to this run is still being written" >&2; return 2; }
     # The holder keeps a reader on the FIFO, so opening it to write never blocks; a full pipe (the
-    # run not reading) would, so the write is bounded.
-    if ! timeout 60 bash -c 'printf "%s\n" "$1" > "$2"' _ "$line" "$x/input"; then
-        exec 9>&-; echo "chargehand: could not write the message to $x/input within 60 s (the run is not reading)" >&2; return 2
+    # run not reading) would, so the write is bounded. A write cut off may leave part of the line in
+    # the pipe: the channel is then marked broken and nothing more is sent on it.
+    if ! printf '%s\n' "$line" | timeout "$CLAUDE_SEND_TIMEOUT" bash -c 'cat > "$1"' _ "$x/input"; then
+        : > "$d/broken"; exec 9>&-
+        echo "chargehand: the run did not read the message within $CLAUDE_SEND_TIMEOUT s; the channel is now marked broken: claude-send.sh --stop, then resume" >&2
+        return 2
     fi
-    ( umask 077; jq -cn --arg t "$text" --arg at "$(date -u +%FT%TZ)" '{at: $at, text: $t}' >> "$d/sent.jsonl" )
+    ( umask 077; printf '%s' "$text" | jq -cRs --arg at "$(date -u +%FT%TZ)" '{at: $at, text: .}' >> "$d/sent.jsonl" )
     exec 9>&-
 }
 
-# claude_stop DIR: close the run's message channel (end the holder); the run reads end-of-input.
+# claude_stop DIR [XDIR]: close the run's message channel (end the holder); the run reads
+# end-of-input. With XDIR, a run still waiting to open the FIFO (no holder ever reached it) is let
+# through to end-of-input too: a moment's writer that writes nothing.
 claude_stop() {
     local pid st
     : > "$1/stopped"
-    { read -r pid; read -r st; } < "$1/input.pid" 2>/dev/null || return 0
-    [[ "$pid" =~ ^[0-9]+$ ]] || return 0
-    # Signalled only while that PID is still the holder (same start time), checked right before.
-    [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ] || return 0
-    kill "$pid" 2>/dev/null || true
+    if { read -r pid; read -r st; } < "$1/input.pid" 2>/dev/null && [[ "$pid" =~ ^[0-9]+$ ]] \
+            && [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ]; then
+        # Signalled only while that PID is still the holder (same start time), checked right before.
+        kill "$pid" 2>/dev/null || true
+    fi
+    if [ -n "${2:-}" ] && [ -p "$2/input" ] && [ ! -L "$2/input" ]; then
+        timeout 2 bash -c ': > "$1"' _ "$2/input" 2>/dev/null || true
+    fi
 }

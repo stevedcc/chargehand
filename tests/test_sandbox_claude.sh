@@ -143,6 +143,9 @@ test_claude_needs_the_engine_enabled_and_the_launch_files() {
     out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"; assert_eq "a plain file: exit 2" "$?" "2"
     rm "$TEST_TMP/x/07a/input"; mkfifo "$TEST_TMP/elsewhere"; ln -s "$TEST_TMP/elsewhere" "$TEST_TMP/x/07a/input"
     out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"; assert_eq "a symlink to a FIFO: exit 2" "$?" "2"
+    rm "$TEST_TMP/x/07a/input"; mkfifo -m 0666 "$TEST_TMP/x/07a/input"; chmod 0666 "$TEST_TMP/x/07a/input"
+    out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"; assert_eq "writable by others: exit 2" "$?" "2"
+    assert_contains "says so" "$out" "writable by group or others"
 }
 test_serve_never_gets_claudes_files() {
     fake_bwrap; claude_install; claude_config; claude_project

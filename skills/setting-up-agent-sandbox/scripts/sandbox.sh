@@ -140,6 +140,11 @@ if [ "$mode" = claude ]; then
     if [ ! -p "$XDIR/input" ] || [ -L "$XDIR/input" ]; then
         echo "chargehand-sandbox: no FIFO $XDIR/input (start-sandbox-claude-brief.sh makes it)" >&2; exit 2
     fi
+    # The agent cannot write it because of its mode and owner (the read-only bind does not stop
+    # writes to a FIFO): no write for group or others.
+    if (( 8#$(stat -c %a "$XDIR/input") & 8#022 )); then
+        echo "chargehand-sandbox: $XDIR/input is writable by group or others; refusing (it must be 0644, the owner's)" >&2; exit 2
+    fi
 fi
 mkdir -p "$PRIVATE_TMP" "$HOME/.config/opencode" "$HOME/.local/share/opencode" \
          "$HOME/.local/state/opencode" "$HOME/.cache/opencode"

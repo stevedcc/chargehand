@@ -32,11 +32,11 @@ dir="$(brief_dir "$project" "$tag")"
     || die "brief $tag is not a sandbox-Claude brief ($dir/engine): prompt an OpenCode session through the API"
 
 if [ "$stop" -eq 1 ]; then
-    if claude_channel_open "$dir"; then
-        claude_stop "$dir"; echo "chargehand: closed the message channel of $tag; the run finishes what it started and exits"
-    else
-        : > "$dir/stopped"; echo "chargehand: the message channel of $tag was already closed"
-    fi
+    was_open=0; ! claude_channel_open "$dir" || was_open=1
+    # Always through claude_stop: it also lets a run that never reached the FIFO through to its end.
+    claude_stop "$dir" "$(exchange_dir "$(project_file "$project")" "$project")/$tag"
+    if [ "$was_open" -eq 1 ]; then echo "chargehand: closed the message channel of $tag; the run finishes what it started and exits"
+    else echo "chargehand: the message channel of $tag was already closed"; fi
     exit 0
 fi
 

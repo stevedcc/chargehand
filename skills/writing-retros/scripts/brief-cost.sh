@@ -28,11 +28,16 @@ dir="$(brief_dir "$project" "$tag")"
 if [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ]; then
     # Only the stream files that exist (a run that never started has none): cat with no files
     # would read stdin, and a missing one would end the script under pipefail before exit 3.
-    streams=(); for f in "$dir/stream.jsonl" "$dir"/stream.jsonl.prev*; do [ -f "$f" ] && streams+=("$f"); done
+    # Oldest first: stream.jsonl.prev1, prev2 ... (by number), then stream.jsonl, the newest run.
+    streams=()
+    while IFS= read -r f; do [ -f "$f" ] && streams+=("$f"); done < <(ls -1v "$dir"/stream.jsonl.prev* 2>/dev/null)
+    [ ! -f "$dir/stream.jsonl" ] || streams+=("$dir/stream.jsonl")
     model="$(cat "$dir/model.txt" 2>/dev/null || echo claude-sandbox/unknown)"
-    # One entry per run (stream file): an interactive run has one result per turn, whose cost and
-    # modelUsage are the run's totals so far, while usage is that turn's own; so each run counts its
-    # last result, with usage summed over its turns.
+    # One entry per run (stream file), oldest first: an interactive run has one result per turn,
+    # whose cost and modelUsage are the conversation's totals so far (a resumed run's include the
+    # earlier runs': measured on Claude Code 2.1.346), while usage is that turn's own. So each run
+    # gives its last result with usage summed over its turns, and the brief's totals are the newest
+    # run's cost and modelUsage with usage summed over every run.
     for sf in "${streams[@]}"; do
         jq -cR 'fromjson? // empty | select(.type == "result")' "$sf" 2>/dev/null | jq -cs 'if length == 0 then empty else
             (last + {usage: (if any(.[]; .usage != null) then
@@ -44,17 +49,21 @@ if [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ]; then
         def sum(f): map(f) | add // 0;
         def r2: if . == null then null else (. * 100 | round) / 100 end;
         map(select(.total_cost_usd != null or .usage != null or .modelUsage != null)) as $r
-        | ($r | map(if (.modelUsage // {}) != {} then
+        | ($r | if length == 0 then [] else [last + {usage: (if any(.[]; .usage != null) then
+              (map(.usage // {}) | {input_tokens: (map(.input_tokens // 0) | add), output_tokens: (map(.output_tokens // 0) | add),
+                cache_read_input_tokens: (map(.cache_read_input_tokens // 0) | add),
+                cache_creation_input_tokens: (map(.cache_creation_input_tokens // 0) | add)}) else null end)}] end) as $c
+        | ($c | map(if (.modelUsage // {}) != {} then
               (.modelUsage | to_entries[] | {model: .key, input: (.value.inputTokens // 0), output: (.value.outputTokens // 0),
                   cache_read: (.value.cacheReadInputTokens // 0), cache_write: (.value.cacheCreationInputTokens // 0), cost: .value.costUSD})
             else {model: $model, input: (.usage.input_tokens // 0), output: (.usage.output_tokens // 0),
                   cache_read: (.usage.cache_read_input_tokens // 0), cache_write: (.usage.cache_creation_input_tokens // 0), cost: .total_cost_usd} end)) as $u
         | {engine: "claude-sandbox", runs: ($r | length),
-           lines: ($u | group_by(.model) | map({provider: "claude-sandbox", model: .[0].model, sessions: length,
+           lines: ($u | group_by(.model) | map({provider: "claude-sandbox", model: .[0].model, sessions: ($r | length),
                 input: sum(.input), output: sum(.output), cache_read: sum(.cache_read), cache_write: sum(.cache_write),
                 form: "subscription (API-equivalent shown)",
                 api_equivalent_usd: (if any(.[]; .cost == null) then null else (sum(.cost) | r2) end), usd: null})),
-           api_equivalent_usd: ($r | if length == 0 or any(.[]; .total_cost_usd == null) then null else (sum(.total_cost_usd) | r2) end),
+           api_equivalent_usd: ($c | if length == 0 or any(.[]; .total_cost_usd == null) then null else (sum(.total_cost_usd) | r2) end),
            total_usd: null}' > "$dir/cost.json"
     if [ "$(jq .runs "$dir/cost.json")" -eq 0 ]; then
         echo "chargehand: brief $tag has no result event with cost or usage (${#streams[@]} stream file(s)): its cost cannot be measured" >&2

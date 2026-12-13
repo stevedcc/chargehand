@@ -42,7 +42,8 @@ stop and report.
 
 - **You do not run reviews.** The "Independent review" step in "Finishing a task" is replaced: the
   orchestrator has each item and the whole branch reviewed by OpenCode models of a different
-  family after you report, and sends the findings to you in a resumed session. Fix every Critical
+  family after you report, and sends the findings to you as a message on your run (or in a resumed
+  session if your run has ended). Fix every Critical
   and Important finding in a new commit, or say with evidence why it is wrong; never grade it
   down.
 - **Evidence lives in the branch:** the brief's final suite runs, quoted verbatim, go into the

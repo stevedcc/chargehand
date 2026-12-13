@@ -85,9 +85,10 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   worktree, and keeps the earlier run as `stream.jsonl.prev<n>`, `stderr.log.prev<n>`,
   `sid.prev<n>`, `launch.txt.prev<n>`. Restart the watcher afterwards. A pinned model cannot
   switch providers: on a quota error, wait for the window or relaunch the brief on another engine.
-- **Cost:** `brief-cost.sh` sums the `result` events of every run (usage, and the CLI's
-  API-equivalent `total_cost_usd`, not billed on a subscription); exit 3 when none carries cost or
-  usage.
+- **Cost:** `brief-cost.sh` reads the `result` events: the newest run's last one carries the
+  conversation's cost and per-model usage (a resumed run's include the earlier runs'), and token
+  usage is summed over every turn of every run. The cost is the CLI's API-equivalent
+  `total_cost_usd`, not billed on a subscription; exit 3 when no result carries cost or usage.
 - **Model:** the launcher passes `--model`, but Claude Code also reads settings files the agent can
   write (`~/.claude/settings.json`, the worktree's `.claude/settings*.json`), which can set `env`
   or subagent models. The pin is the launch's and the rules', not a boundary; the boundary is the

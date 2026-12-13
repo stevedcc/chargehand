@@ -291,6 +291,16 @@ test_claude_an_empty_sent_record_counts_as_the_launch_message() {
     claude_brief 09c live "$CL_INIT" '{"type":"assistant","message":{"content":[]}}'; : > "$HARNESS_STATE_DIR/demo/briefs/09c/sent.jsonl"
     watch 09c >/dev/null; assert_eq "busy: the launch message has no result yet" "$?" "1"
 }
+test_claude_an_error_result_with_a_later_turn_is_reported_once() {
+    claude_brief 09c live "$CL_INIT" '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 500 overloaded"}' \
+        '{"type":"assistant","message":{"content":[]}}'; sent 09c 1
+    out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "with its text" "$out" "API Error: 500 overloaded"
+    watch 09c >/dev/null; assert_eq "once: then busy" "$?" "1"
+}
+test_claude_a_closed_channel_says_the_run_is_finishing() {
+    claude_brief 09c live "$CL_INIT" "$CL_OK"; sent 09c 1; : > "$HARNESS_STATE_DIR/demo/briefs/09c/stopped"
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "says so" "$out" "its channel is closed"
+}
 test_claude_run_gone_before_answering_its_last_message_is_exit_9() {
     claude_brief 09c dead "$CL_INIT" "$CL_OK"; sent 09c 2
     out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says which" "$out" "without a result for its last message (1 result(s), 2 message(s))"

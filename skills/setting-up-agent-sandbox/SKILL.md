@@ -80,7 +80,9 @@ home: `bin` `~/.local/bin/claude`, `install_dir` `~/.local/share/claude`, `confi
 **The boundary:** the run sees what OpenCode's server sees, plus the agent user's Claude Code
 install (read-only), its `~/.claude` and `~/.claude.json` (read-write: credentials, token
 refresh, session transcripts for `--resume`) and the brief's exchange folder (read-only; its
-messages arrive on the FIFO `input` there, mode 0644, written only by the owner). So the
+messages arrive on the FIFO `input` there, mode 0644, the owner's: the agent cannot write it
+because it is neither its owner nor in a group with write, not because of the read-only bind, which
+does not stop writes to a FIFO; the launcher refuses a FIFO writable by group or others). So the
 agent can read its own Claude credentials, as an OpenCode agent can read its providers' logins;
 nothing of the owner's is mounted, the owner's `~/.claude` included. Permission checks are
 skipped (`--dangerously-skip-permissions`): bubblewrap and the agent user are the boundary, as for
