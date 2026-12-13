@@ -179,7 +179,9 @@ oc_reply_text() {
 # that wrote its calls instead of making them, seen with MiMo): a "<tool_call>" tag followed, after
 # white space, by "{" or "</tool_call>". A report that merely quotes the tag in prose does not count.
 oc_has_tool_calls_as_text() {
-    local text; text="$(cat)"
-    [[ "$text" =~ \<tool_call\>[[:space:]]*(\{|\</tool_call\>) ]]
+    # The pattern sits in a variable: unquoted there, "<" and ">" are plain characters (a "\<" in
+    # the [[ ]] itself reads like GNU's word anchor, though bash quotes it to a literal).
+    local text re='<tool_call>[[:space:]]*([{]|</tool_call>)'; text="$(cat)"
+    [[ "$text" =~ $re ]]
 }
 

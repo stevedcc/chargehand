@@ -152,7 +152,7 @@ test_tool_calls_as_text_need_a_call_not_a_mention() {
     for t in '<tool_call>{"name": "bash"}</tool_call>' $'Next:\n<tool_call>\n  {\n    "name": "bash"' '<tool_call></tool_call>'; do
         oc_has_tool_calls_as_text <<<"$t"; assert_eq "a call: $(head -c 30 <<<"$t" | tr '\n' ' ')" "$?" "0"
     done
-    for t in 'the watcher looks for <tool_call> in the final text' 'quote the `<tool_call>` tag' 'a <tool_call> then later {'; do
+    for t in 'tool_call {' 'x tool_call </tool_call>' 'the watcher looks for <tool_call> in the final text' 'quote the `<tool_call>` tag' 'a <tool_call> then later {'; do
         oc_has_tool_calls_as_text <<<"$t"; assert_eq "a mention: $t" "$?" "1"
     done
 }
