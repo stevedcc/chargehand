@@ -84,7 +84,7 @@ check_claude() {
     # messages is fine). A run from before the message channel has no sent.jsonl: its one message was
     # the launch. Errors count only in the current turn: the lines after the last result (an earlier
     # turn that recovered from them ended with its own result).
-    sum="$(jq -cnR 'reduce (inputs | (fromjson? // empty) as $e | {e: $e, n: input_line_number}) as $x
+    sum="$(jq -cnR 'reduce (inputs | (fromjson? // empty) as $e | select($e | type == "object") | {e: $e, n: input_line_number}) as $x
         ({nres: 0, res: null, at: 0, last: ""};
          .last = ($x.e.type // "") | if $x.e.type == "result" then .nres += 1 | .res = $x.e | .at = $x.n else . end)' "$f" 2>/dev/null)"
     [ -n "$sum" ] || sum='{"nres":0,"res":null,"at":0,"last":""}'
@@ -139,6 +139,9 @@ check_claude() {
             fi
             exit 0
         fi
+        # Recorded, so the same result is not reported again once a later turn starts ("continue").
+        key="claude-result:$(printf '%s' "$res" | sha1sum | cut -c1-20)"
+        grep -qxF "$key" "$d/seen-errors" 2>/dev/null || echo "$key" >> "$d/seen-errors"
         say "$tag BRIEF SESSION ERROR: result $(jq -c '{subtype, is_error, result: ((.result // "") | tostring | .[0:400]), errors}' <<<"$res")"; exit 9
     fi
     if [ "$alive" -eq 0 ]; then

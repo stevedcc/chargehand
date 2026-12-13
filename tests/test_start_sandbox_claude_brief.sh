@@ -29,6 +29,8 @@ printf '%s\n' "$@" >> "$FAKE_DIR/launcher.args"; echo -- >> "$FAKE_DIR/launcher.
 cat "$FAKE_STREAM"
 # As the real run: its first message arrives as a stream-json line on the FIFO.
 if [ -n "${FAKE_EXIT_EARLY:-}" ]; then exit 1; fi
+# FAKE_LATE_OPEN: a run that opens its stdin only after that many seconds, then reads to the end.
+if [ -n "${FAKE_LATE_OPEN:-}" ]; then sleep "$FAKE_LATE_OPEN"; timeout 20 cat < "$FAKE_FIFO" > "$FAKE_DIR/all.messages"; exit 0; fi
 if [ -n "${FAKE_READ_ALL:-}" ]; then timeout 20 cat < "$FAKE_FIFO" > "$FAKE_DIR/all.messages"; exit 0; fi
 timeout 10 head -n1 < "$FAKE_FIFO" > "$FAKE_DIR/first.message"
 sleep "${FAKE_SLEEP:-0}"
@@ -227,7 +229,7 @@ test_a_run_that_dies_before_its_launch_message_is_reported() {
     setup_project; echo 'not json' > "$TEST_TMP/stream"
     out="$(FAKE_EXIT_EARLY=1 start 2>&1)"; assert_eq "exit 2" "$?" "2"
     assert_contains "the message did not arrive" "$out" "the launch message did not reach the run"
-    assert_contains "and why the run ended" "$out" "ended before its init event"
+    assert_contains "and why the run ended" "$out" "the run ended without its launch message"
 }
 test_resume_keeps_the_earlier_runs_messages() {
     setup_project
@@ -239,5 +241,14 @@ test_resume_keeps_the_earlier_runs_messages() {
     assert_eq "new run, its own record" "$(wc -l < "$(D)/sent.jsonl")" "1"
     if [ -e "$(D)/stopped" ]; then fail "stopped cleared for the new run"; else ok "stopped cleared for the new run"; fi
     send --stop >/dev/null 2>&1; { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+}
+test_a_refused_launch_message_never_leaves_a_run_stuck() {
+    setup_project
+    out="$(CLAUDE_MESSAGE_MAX=10 FAKE_LATE_OPEN=3 CLAUDE_INIT_WAIT=15 start 2>&1)"; assert_eq "exit 2, never 0" "$?" "2"
+    assert_contains "says the message did not arrive" "$out" "the launch message did not reach the run"
+    assert_not_contains "never says the run goes on" "$out" "the run goes on"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"
+    if [ -e "/proc/$pid" ]; then fail "the late-opening run reached end-of-input and ended"; kill "$pid"; else ok "the late-opening run reached end-of-input and ended"; fi
+    assert_eq "it read nothing" "$(wc -c < "$TEST_TMP/all.messages")" "0"
 }
 run_tests

@@ -60,7 +60,10 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   "<message>"` (or `--file <path>`) sends one: findings to fix, an answer, "continue" when a turn
   ended early. It reaches the run after its current tool calls, or starts a new turn. Restart the
   watcher after sending. `claude-send.sh ... --stop` closes the channel when the brief is done:
-  the run finishes what it started and exits. Close it before resuming or relaunching.
+  the run finishes what it started and exits. Close it before resuming or relaunching. A message
+  is at most 48 KiB as JSON: put longer material in a file on the brief's branch and point to it.
+  A write the run does not take within 60 s marks the channel broken (part of a line may be in the
+  pipe), and nothing more is sent: `--stop`, then `--resume`, which gives the new run a new channel.
 - **Watch:** `watch.sh` as for any brief (the `engine` file switches it to the stream; no server
   needed): 0 = the turn ended with a success `result` and every message sent has had its turn (the
   run waits for a message, or has ended after `--stop`); 9 = a `result` that is an error, the run

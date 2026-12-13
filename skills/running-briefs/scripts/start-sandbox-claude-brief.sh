@@ -6,9 +6,10 @@
 # to the exchange folder, starts the launcher's --claude form detached, and records its state under
 # ~/.local/state/chargehand: engine, claude.pid (PID and start time), stream.jsonl (stdout),
 # stderr.log, launch.txt, sid (the session id from the stream's init event), and the message channel
-# (scripts/lib/claude.sh): input.pid, sent.jsonl. The run is interactive: it reads its messages from
-# the FIFO input in the exchange folder, the launch message first; after each turn it waits for the
-# next (claude-send.sh) until the channel is closed (claude-send.sh --stop).
+# (scripts/lib/claude.sh): input.pid, sent.jsonl, send.err (why a launch message failed). The run is
+# interactive: it reads its messages from the FIFO input in the exchange folder, the launch message
+# first; after each turn it waits for the next (claude-send.sh) until the channel is closed
+# (claude-send.sh --stop).
 # Usage: start-sandbox-claude-brief.sh --project <name> --tag <tag> --brief <path in repo>
 #        [--role implementer=claude-sandbox/<model>] [--first-instance K] [--extra <text>]
 #        [--no-push] [--resume] [--dry-run]
@@ -178,7 +179,9 @@ echo "chargehand: started the sandbox-Claude run of $tag on $impl (PID $pid); st
 claude_hold "$dir" "$xdir"
 # A launch message that does not reach the run ends it (closing the channel lets it through to
 # end-of-input even if it never opened the FIFO); the wait below then reports why it ended.
+sendfail=0
 if ! claude_send "$dir" "$xdir" "$msg" 2>"$dir/send.err"; then
+    sendfail=1
     echo "chargehand: the launch message did not reach the run: $(agent_text < "$dir/send.err")" >&2
     claude_stop "$dir" "$xdir"
 fi
@@ -186,18 +189,24 @@ fi
 wait_s="${CLAUDE_INIT_WAIT:-60}" t=0
 while :; do
     sid="$(init_sid "$dir/stream.jsonl")"
-    if [ -n "$sid" ]; then
+    # Without its launch message the run is never a success: wait for it to end and say why.
+    if [ -n "$sid" ] && [ "$sendfail" -eq 0 ]; then
         [[ "$sid" =~ $UUID_RE ]] || die "the init event's session id is not a uuid: $(agent_text <<<"$sid")"
         printf '%s\n' "$sid" > "$dir/sid"; echo "$sid"; exit 0
     fi
     if ! run_alive; then
         sleep 0.2; sid="$(init_sid "$dir/stream.jsonl")"
-        if [ -n "$sid" ] && [[ "$sid" =~ $UUID_RE ]]; then printf '%s\n' "$sid" > "$dir/sid"; echo "$sid"; exit 0; fi
-        echo "chargehand: the run ended before its init event; stderr.log says:" >&2
+        if [ "$sendfail" -eq 0 ] && [ -n "$sid" ] && [[ "$sid" =~ $UUID_RE ]]; then printf '%s\n' "$sid" > "$dir/sid"; echo "$sid"; exit 0; fi
+        if [ "$sendfail" -eq 1 ]; then echo "chargehand: the run ended without its launch message; stderr.log says:" >&2
+        else echo "chargehand: the run ended before its init event; stderr.log says:" >&2; fi
         tail -5 "$dir/stderr.log" 2>/dev/null | agent_text >&2
         exit 2
     fi
     [ "$t" -lt "$((wait_s * 5))" ] || break
     sleep 0.2; t=$((t + 1))
 done
+if [ "$sendfail" -eq 1 ]; then
+    echo "chargehand: the run did not get its launch message and is still going after ${wait_s}s: close it (claude-send.sh --project $project --tag $tag --stop), then launch again" >&2
+    exit 2
+fi
 echo "chargehand: no init event within ${wait_s}s; the run goes on, and watch.sh records the session id when it comes" >&2

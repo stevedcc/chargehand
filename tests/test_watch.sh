@@ -297,6 +297,16 @@ test_claude_an_error_result_with_a_later_turn_is_reported_once() {
     out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "with its text" "$out" "API Error: 500 overloaded"
     watch 09c >/dev/null; assert_eq "once: then busy" "$?" "1"
 }
+test_claude_an_idle_error_is_not_reported_again_after_continue() {
+    claude_brief 09c live "$CL_INIT" '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 500 overloaded"}'; sent 09c 1
+    watch 09c >/dev/null; assert_eq "idle error: exit 9" "$?" "9"
+    echo '{"type":"assistant","message":{"content":[]}}' >> "$HARNESS_STATE_DIR/demo/briefs/09c/stream.jsonl"; sent 09c 2
+    watch 09c >/dev/null; assert_eq "after continue: busy, not reported again" "$?" "1"
+}
+test_claude_a_json_line_that_is_not_an_object_is_skipped() {
+    claude_brief 09c live "$CL_INIT" '42' '["x"]' "$CL_OK"; sent 09c 1
+    out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "idle" "$out" "IDLE: result=success"
+}
 test_claude_a_closed_channel_says_the_run_is_finishing() {
     claude_brief 09c live "$CL_INIT" "$CL_OK"; sent 09c 1; : > "$HARNESS_STATE_DIR/demo/briefs/09c/stopped"
     out="$(watch 09c)"; assert_eq "exit 0" "$?" "0"; assert_contains "says so" "$out" "its channel is closed"

@@ -44,7 +44,7 @@ claude_hold() {
 
 # CLAUDE_MESSAGE_MAX: the longest message line claude_send writes (bytes), under a pipe's 64 KiB.
 # CLAUDE_SEND_TIMEOUT: how long a write may wait for the run to read (seconds).
-CLAUDE_MESSAGE_MAX=49152
+: "${CLAUDE_MESSAGE_MAX:=49152}"
 : "${CLAUDE_SEND_TIMEOUT:=60}"
 
 # claude_send DIR XDIR TEXT: write TEXT as one user message to the run's FIFO and record it in
@@ -81,8 +81,10 @@ claude_send() {
 }
 
 # claude_stop DIR [XDIR]: close the run's message channel (end the holder); the run reads
-# end-of-input. With XDIR, a run still waiting to open the FIFO (no holder ever reached it) is let
-# through to end-of-input too: a moment's writer that writes nothing.
+# end-of-input. With XDIR, a run that has not opened the FIFO yet (it blocks in open() until some
+# writer appears) is let through too: a moment's writer that writes nothing, tried while the run
+# lives until one finds a reader at once (the run has the FIFO open: it will read end-of-input),
+# for at most about 30 s.
 claude_stop() {
     local pid st
     : > "$1/stopped"
@@ -92,6 +94,10 @@ claude_stop() {
         kill "$pid" 2>/dev/null || true
     fi
     if [ -n "${2:-}" ] && [ -p "$2/input" ] && [ ! -L "$2/input" ]; then
-        timeout 2 bash -c ': > "$1"' _ "$2/input" 2>/dev/null || true
+        local i
+        for i in $(seq 30); do
+            claude_run_alive "$1" || break
+            ! timeout 1 bash -c ': > "$1"' _ "$2/input" 2>/dev/null || break
+        done
     fi
 }
