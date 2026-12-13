@@ -100,7 +100,10 @@ for name in "${projects[@]}"; do
     # Launch files for the sandbox-Claude engine (prompt.md, system.md per brief): the owner's,
     # readable by the agent, never writable by it.
     exchange="$(exchange_dir "$pfile" "$name")"
-    install -d -o "$OWNER" -g "$OWNER" -m 0755 "$(dirname "$exchange")" "$exchange"
+    # The parent only when missing: install -d sets owner and mode on an existing operand too, and
+    # a custom "exchange" such as /srv/x must not hand /srv to the owner.
+    [ -d "$(dirname "$exchange")" ] || install -d -o "$OWNER" -g "$OWNER" -m 0755 "$(dirname "$exchange")"
+    install -d -o "$OWNER" -g "$OWNER" -m 0755 "$exchange"
     echo "exchange folder $exchange (owned by $OWNER, read-only to the agent)"
 
     step "6. [$name] mirror $mirror (owned by $OWNER, read-only to everyone else)"

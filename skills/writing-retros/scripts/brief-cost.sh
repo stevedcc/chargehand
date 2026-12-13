@@ -26,9 +26,11 @@ dir="$(brief_dir "$project" "$tag")"
 # own API-equivalent cost (total_cost_usd), per model in modelUsage when present. A subscription
 # is not billed that amount: it is shown as such, and total_usd stays null.
 if [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ]; then
-    shopt -s nullglob; streams=("$dir/stream.jsonl" "$dir"/stream.jsonl.prev*); shopt -u nullglob
+    # Only the stream files that exist (a run that never started has none): cat with no files
+    # would read stdin, and a missing one would end the script under pipefail before exit 3.
+    streams=(); for f in "$dir/stream.jsonl" "$dir"/stream.jsonl.prev*; do [ -f "$f" ] && streams+=("$f"); done
     model="$(cat "$dir/model.txt" 2>/dev/null || echo claude-sandbox/unknown)"
-    cat "${streams[@]}" 2>/dev/null | jq -cR 'fromjson? // empty | select(.type == "result")' \
+    { [ "${#streams[@]}" -eq 0 ] || cat "${streams[@]}"; } | jq -cR 'fromjson? // empty | select(.type == "result")' \
     | jq -s --arg model "${model#claude-sandbox/}" '
         def sum(f): map(f) | add // 0;
         def r2: if . == null then null else (. * 100 | round) / 100 end;

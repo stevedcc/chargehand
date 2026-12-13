@@ -88,6 +88,15 @@ test_a_run_that_dies_before_init_is_reported() {
     setup_project; echo 'not json' > "$TEST_TMP/stream"
     out="$(start 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says so" "$out" "ended before its init event"
     assert_eq "no sid" "$(cat "$(D)/sid" 2>/dev/null)" ""
+    out="$(start --resume 2>&1)"; assert_eq "nothing to resume: exit 2" "$?" "2"
+    assert_contains "says launch without --resume" "$out" "launch it without --resume"
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-3333-4444-555555555555"}' > "$TEST_TMP/stream"
+    out="$(start 2>/dev/null)"; assert_eq "launching again works" "$?" "0"
+    assert_eq "new session id" "$out" "99999999-2222-3333-4444-555555555555"
+    assert_eq "dead run's stream kept" "$(cat "$(D)/stream.jsonl.prev1")" "not json"
+    assert_eq "plain launch form" "$(sed -n '/^--$/,$p' "$TEST_TMP/launcher.args" | sed 1d | head -9 | tr '\n' ' ')" \
+        "--claude --project demo --tag 07a --model opus -- "
+    out="$(start 2>&1)"; assert_eq "a run that started is still refused" "$?" "2"
 }
 test_needs_a_claude_sandbox_implementer_and_the_exchange_folder() {
     setup_project

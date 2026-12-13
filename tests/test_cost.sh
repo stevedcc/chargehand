@@ -94,5 +94,10 @@ test_claude_sandbox_brief_without_usage_cannot_be_costed() {
     printf '%s\n' '{"type":"result","subtype":"success"}' > "$d/stream.jsonl"
     out="$(bash "$SCRIPT" --project demo --tag 03m 2>&1)"; assert_eq "exit 3" "$?" "3"
     assert_contains "says it can't" "$out" "cannot be measured"
+    rm "$d/stream.jsonl"
+    out="$(bash "$SCRIPT" --project demo --tag 03m 2>&1 </dev/null)"; assert_eq "no stream at all: exit 3" "$?" "3"
+    printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":20}}' > "$d/stream.jsonl.prev1"
+    out="$(bash "$SCRIPT" --project demo --tag 03m 2>&1)"; assert_eq "only an earlier run's stream: exit 0" "$?" "0"
+    assert_eq "that run counted" "$(jq .runs "$d/cost.json")" "1"
 }
 run_tests

@@ -11,7 +11,8 @@
 #        [--no-push] [--resume] [--dry-run]
 # --resume: a new run that continues the recorded session (claude --resume <sid>), for findings to
 # fix (put them in --extra) or after an error or quota stop. The previous run's files become
-# stream.jsonl.prev<n>, stderr.log.prev<n>, sid.prev<n> and launch.txt.prev<n>.
+# stream.jsonl.prev<n>, stderr.log.prev<n>, sid.prev<n> and launch.txt.prev<n>. A run that ended
+# before its init event has no session to resume: launch it again without --resume (same rotation).
 # Prints the session id (nothing when the init event has not come within CLAUDE_INIT_WAIT seconds,
 # 60; watch.sh records it then). --dry-run prints the prompt, the system prompt and the command.
 # Exit 2 on a usage, config or launch problem (a run that ends before its init event included).
@@ -20,7 +21,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
 for lib in harness models render; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
-project= tag= brief= extra= first= push=1 dry=0 resume=0; roles=()
+project= tag= brief= extra= first= push=1 dry=0 resume=0 relaunch=0; roles=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
@@ -64,9 +65,12 @@ if [ "$resume" -eq 1 ]; then
     [[ "$prev" =~ $UUID_RE ]] || die "brief $tag has no session id to resume (sid, or an init event in stream.jsonl); launch it without --resume"
     [ ! -s "$dir/brief.txt" ] || [ "$(<"$dir/brief.txt")" = "$brief" ] \
         || die "brief $tag was launched with $(<"$dir/brief.txt"), not $brief: resume with the same --brief"
-else
-    [ ! -e "$dir/engine" ] && [ ! -s "$dir/sid" ] \
+elif [ -e "$dir/engine" ] || [ -s "$dir/sid" ]; then
+    # A run that ended before its init event has no session to resume: launching again is the
+    # way on (its files are kept as *.prev<n>, below). Anything else was launched already.
+    [ ! -s "$dir/sid" ] && [ -z "$(init_sid "$dir/stream.jsonl")" ] && ! run_alive \
         || die "brief $tag was launched already ($dir); to continue it use --resume"
+    relaunch=1
 fi
 
 repo="$(project_get "$project" owner_worktree)"
@@ -134,13 +138,17 @@ xdir="$xroot/$tag"
     || die "could not write the launch files in $xdir"
 
 mkdir -p "$dir"
-if [ "$resume" -eq 1 ]; then
+if [ "$resume" -eq 1 ] || [ "$relaunch" -eq 1 ]; then
     # Keep the earlier run: its stream (cost, the record of what happened) and the way back to it.
     k=1; while [ -e "$dir/stream.jsonl.prev$k" ] || [ -e "$dir/sid.prev$k" ]; do k=$((k + 1)); done
     for f in stream.jsonl stderr.log sid launch.txt; do
         if [ -e "$dir/$f" ]; then mv "$dir/$f" "$dir/$f.prev$k"; fi
     done
-    echo "chargehand: resuming $tag (session $prev) on $impl; previous run kept as *.prev$k" >&2
+    if [ "$resume" -eq 1 ]; then
+        echo "chargehand: resuming $tag (session $prev) on $impl; previous run kept as *.prev$k" >&2
+    else
+        echo "chargehand: launching $tag again (the last run ended before its init event); that run kept as *.prev$k" >&2
+    fi
 fi
 printf '%s\n' claude-sandbox > "$dir/engine"
 printf '%s\n' "$brief" > "$dir/brief.txt"
