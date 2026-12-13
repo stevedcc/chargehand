@@ -72,13 +72,14 @@ test_needs_no_column_tool() {
     assert_contains "table printed, columns aligned" "$out" "xm/m-1  1 sessions"
     assert_contains "total" "$out" "Total"
 }
-# A sandbox-Claude brief: costed from its runs' result events (no server), resumed runs included.
-test_claude_sandbox_brief_sums_result_events() {
+# A sandbox-Claude brief: costed from its runs' result events (no server). A resumed run's cost is the
+# conversation's total, earlier runs included (measured): the newest run's counts, usage is summed.
+test_claude_sandbox_brief_resumed_run_carries_the_total() {
     write_config '{}'; write_models '{"subscriptions": {}, "roles": {}}'
     d="$HARNESS_STATE_DIR/demo/briefs/03m"; mkdir -p "$d"; echo claude-sandbox > "$d/engine"; echo claude-sandbox/opus > "$d/model.txt"
     printf '%s\n' '{"type":"system","subtype":"init"}' \
         '{"type":"result","subtype":"success","total_cost_usd":1.25,"usage":{"input_tokens":1000,"output_tokens":2000,"cache_read_input_tokens":3000,"cache_creation_input_tokens":4000}}' > "$d/stream.jsonl.prev1"
-    printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":20}}' > "$d/stream.jsonl"
+    printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":1.75,"usage":{"input_tokens":10,"output_tokens":20}}' > "$d/stream.jsonl"
     out="$(bash "$SCRIPT" --project demo --tag 03m)"; assert_eq "exit 0" "$?" "0"
     assert_eq "two runs" "$(jq .runs "$d/cost.json")" "2"
     assert_eq "per model" "$(jq -c '.lines[0] | [.model, .sessions, .input, .output, .cache_read, .cache_write, .api_equivalent_usd]' "$d/cost.json")" '["opus",2,1010,2020,3000,4000,1.75]'
@@ -87,6 +88,22 @@ test_claude_sandbox_brief_sums_result_events() {
     printf '%s\n' '{"type":"result","subtype":"success","modelUsage":{"claude-opus-4-x":{"inputTokens":5,"outputTokens":6,"costUSD":0.25},"claude-haiku-y":{"inputTokens":1,"outputTokens":1,"costUSD":0.01}},"total_cost_usd":0.26}' > "$d/stream.jsonl"
     rm "$d/stream.jsonl.prev1"; bash "$SCRIPT" --project demo --tag 03m >/dev/null
     assert_eq "modelUsage splits by model" "$(jq -c '[.lines[] | [.model, .api_equivalent_usd]]' "$d/cost.json")" '[["claude-haiku-y",0.01],["claude-opus-4-x",0.25]]'
+}
+# An interactive run has one result per turn: cost and modelUsage are the run's totals so far, usage is
+# the turn's own. So a run counts once, at its last result, with usage summed over its turns.
+test_claude_interactive_run_counts_its_last_result_once() {
+    write_config '{}'; write_models '{"subscriptions": {}, "roles": {}}'
+    d="$HARNESS_STATE_DIR/demo/briefs/03m"; mkdir -p "$d"; echo claude-sandbox > "$d/engine"; echo claude-sandbox/opus > "$d/model.txt"
+    printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":20}}' \
+        '{"type":"assistant"}' '{"type":"result","subtype":"success","total_cost_usd":0.8,"usage":{"input_tokens":5,"output_tokens":7}}' > "$d/stream.jsonl"
+    bash "$SCRIPT" --project demo --tag 03m >/dev/null; assert_eq "exit 0" "$?" "0"
+    assert_eq "one run" "$(jq .runs "$d/cost.json")" "1"
+    assert_eq "cost: the last result's total" "$(jq .api_equivalent_usd "$d/cost.json")" "0.8"
+    assert_eq "usage: summed over the turns" "$(jq -c '.lines[0] | [.input, .output]' "$d/cost.json")" "[15,27]"
+    printf '%s\n' '{"type":"result","subtype":"success","modelUsage":{"m-1":{"inputTokens":2,"outputTokens":5,"costUSD":0.1}},"total_cost_usd":0.1}' \
+        '{"type":"result","subtype":"success","modelUsage":{"m-1":{"inputTokens":4,"outputTokens":10,"costUSD":0.25}},"total_cost_usd":0.25}' > "$d/stream.jsonl"
+    bash "$SCRIPT" --project demo --tag 03m >/dev/null
+    assert_eq "modelUsage: the last result's totals" "$(jq -c '.lines[0] | [.model, .input, .output, .api_equivalent_usd]' "$d/cost.json")" '["m-1",4,10,0.25]'
 }
 test_claude_sandbox_brief_without_usage_cannot_be_costed() {
     write_config '{}'; write_models '{"subscriptions": {}, "roles": {}}'
@@ -99,5 +116,13 @@ test_claude_sandbox_brief_without_usage_cannot_be_costed() {
     printf '%s\n' '{"type":"result","subtype":"success","total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":20}}' > "$d/stream.jsonl.prev1"
     out="$(bash "$SCRIPT" --project demo --tag 03m 2>&1)"; assert_eq "only an earlier run's stream: exit 0" "$?" "0"
     assert_eq "that run counted" "$(jq .runs "$d/cost.json")" "1"
+}
+test_claude_sandbox_runs_are_ordered_by_number() {
+    write_config '{}'; write_models '{"subscriptions": {}, "roles": {}}'
+    d="$HARNESS_STATE_DIR/demo/briefs/03m"; mkdir -p "$d"; echo claude-sandbox > "$d/engine"
+    for k in 1 2 10; do printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":$k}" > "$d/stream.jsonl.prev$k"; done
+    bash "$SCRIPT" --project demo --tag 03m >/dev/null; assert_eq "exit 0" "$?" "0"
+    assert_eq "prev10 is the newest, not prev2" "$(jq .api_equivalent_usd "$d/cost.json")" "10"
+    assert_eq "three runs" "$(jq .runs "$d/cost.json")" "3"
 }
 run_tests

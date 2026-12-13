@@ -18,6 +18,13 @@ stop and report.
   `origin/brief/<tag>`) and is your working directory: do not create another worktree, and do not
   `git pull` in the main clone. `git fetch origin` is allowed and is how you see the target
   branch.
+- Your run is interactive: your messages come from the orchestrator, the launch message first.
+  When you end your turn the orchestrator reads your last message and may send another (findings
+  to fix, a question answered, "continue"); the run ends only when it closes the channel. A
+  message that arrives while you work reaches you after your current tool calls.
+- **Never end your turn to wait.** Run long commands (builds, test suites) in the foreground with
+  a timeout long enough for them (the Bash tool's timeout, up to its maximum); do not start them
+  in the background and then stop. Ending your turn tells the orchestrator you are done or stuck.
 
 ## Subagents
 
@@ -35,7 +42,8 @@ stop and report.
 
 - **You do not run reviews.** The "Independent review" step in "Finishing a task" is replaced: the
   orchestrator has each item and the whole branch reviewed by OpenCode models of a different
-  family after you report, and sends the findings to you in a resumed session. Fix every Critical
+  family after you report, and sends the findings to you as a message on your run (or in a resumed
+  session if your run has ended). Fix every Critical
   and Important finding in a new commit, or say with evidence why it is wrong; never grade it
   down.
 - **Evidence lives in the branch:** the brief's final suite runs, quoted verbatim, go into the
@@ -45,4 +53,7 @@ stop and report.
 
 - Your final message is the completion report `{{RULES_FILE}}` describes (every item, status,
   evidence; then the Ledger with your model, every ruling and every break-it-once). It is the
-  `result` of your run; the orchestrator reads it from there.
+  `result` of your turn; the orchestrator reads it from there. End a turn without that report only
+  to stop and report a problem (a question for the orchestrator, a blocker), and say so first.
+- After a follow-up message, answer it the same way: what you did, with evidence, as your turn's
+  last message.

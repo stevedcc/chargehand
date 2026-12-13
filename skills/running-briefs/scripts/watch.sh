@@ -12,10 +12,11 @@
 #     an outcome that is not a success, or with a final message holding tool calls written as
 #     text ("<tool_call>"): never verify; show the message
 # A sandbox-Claude brief (its state folder's "engine" file says claude-sandbox) is watched from its
-# stream.jsonl and claude.pid, not the server: 0 a final result event that is a success; 9 a result
-# that is an error, the run gone with no result, or a rate-limit or authentication error event
-# (each reported once; a run that ends with a success result recovered from them, so they do not
-# count then); 7 no new stream line for M minutes while the run lives.
+# stream.jsonl and claude.pid, not the server. The run is interactive (one result per turn): 0 the
+# turn ended with a success result and every message sent has had its turn (the run waits, or has
+# ended); 9 a result that is an error (once, if a later turn is under way), the run gone before
+# answering its last message, or a rate-limit or authentication error event in the current turn
+# (each reported once); 7 no new stream line for M minutes while the run lives.
 set -uo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
@@ -71,15 +72,29 @@ say() { echo "[$(( ($(date +%s) - start) / 60 )) min] $*" | agent_text; }   # me
 # check_claude TAG: one look at a sandbox-Claude brief; exits when something needs the orchestrator.
 # Lines are parsed one by one (fromjson?), so a line still being written is skipped, not fatal.
 check_claude() {
-    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res ok pid st alive=0 age
+    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res ok pid st alive=0 age nres nsent last idle from sum
     if [ ! -s "$d/sid" ]; then
         s="$(jq -rR 'fromjson? // empty | select(.type == "system" and .subtype == "init") | .session_id // empty' "$f" 2>/dev/null | head -1)"
         if [[ "$s" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then printf '%s\n' "$s" > "$d/sid"; fi
     fi
-    res="$(jq -cR 'fromjson? // empty | select(.type == "result")' "$f" 2>/dev/null | tail -1)"
-    # A run that ended with a success result recovered from whatever went wrong on the way (a
+    # One pass over the stream: the number of results, the last result and the line it is on, the
+    # last event's type. The run is interactive: one result per turn, one turn (at least) per message
+    # sent. It waits for the next message when its last event is a result and every message sent has
+    # had its turn (a background task's notification can start an extra turn, so more results than
+    # messages is fine). A run from before the message channel has no sent.jsonl: its one message was
+    # the launch. Errors count only in the current turn: the lines after the last result (an earlier
+    # turn that recovered from them ended with its own result).
+    sum="$(jq -cnR 'reduce (inputs | (fromjson? // empty) as $e | select($e | type == "object") | {e: $e, n: input_line_number}) as $x
+        ({nres: 0, res: null, at: 0, last: ""};
+         .last = ($x.e.type // "") | if $x.e.type == "result" then .nres += 1 | .res = $x.e | .at = $x.n else . end)' "$f" 2>/dev/null)"
+    [ -n "$sum" ] || sum='{"nres":0,"res":null,"at":0,"last":""}'
+    nres="$(jq -r .nres <<<"$sum")"; last="$(jq -r .last <<<"$sum")"; from=$(( $(jq -r .at <<<"$sum") + 1 ))
+    res="$(jq -c '.res // empty' <<<"$sum")"
+    nsent="$(wc -l < "$d/sent.jsonl" 2>/dev/null || echo 0)"; [ "$nsent" -ge 1 ] || nsent=1
+    idle=0; [ "$last" = result ] && [ "$nres" -ge "$nsent" ] && idle=1
+    # A turn that ended with a success result recovered from whatever went wrong on the way (a
     # rejected rate-limit event it waited out, a retry that then worked): its errors do not count.
-    ok=0; [ -z "$res" ] || ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null || ok=1
+    ok=0; [ "$idle" -eq 0 ] || ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null || ok=1
     # Rate-limit and authentication errors: a rejected rate_limit_event, an assistant message that
     # carries an error, an API retry because of authentication or billing. Each once (keyed by the
     # line), with its message.
@@ -97,21 +112,40 @@ check_claude() {
               {event: "assistant error", error: .error, message: ([.message.content[]? | select(.type == "text") | .text] | join(" ") | .[0:400])}
           elif .type == "system" and .subtype == "api_retry" and ((.error // "") | tostring | test("auth|billing"; "i")) then
               {event: "api retry", error: .error, status: .error_status, attempt}
-          else empty end' "$f" 2>/dev/null)
-    if [ -n "$res" ]; then
-        if jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null; then
+          else empty end' < <(tail -n +"$from" "$f") 2>/dev/null)
+    if [ -f "$d/claude.pid" ] && { read -r pid; read -r st; } < "$d/claude.pid" && [[ "$pid" =~ ^[0-9]+$ ]] \
+            && [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ]; then alive=1; fi
+    # An error result with a later turn already under way (a task notification started it): reported
+    # once, keyed by the result, so a watcher restarted after "continue" does not repeat it.
+    if [ "$idle" -eq 0 ] && [ -n "$res" ] && ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null; then
+        key="claude-result:$(printf '%s' "$res" | sha1sum | cut -c1-20)"
+        if ! grep -qxF "$key" "$d/seen-errors" 2>/dev/null; then
+            echo "$key" >> "$d/seen-errors"
+            say "$tag BRIEF SESSION ERROR: result $(jq -c '{subtype, is_error, result: ((.result // "") | tostring | .[0:400]), errors}' <<<"$res") (a later turn is under way)"; exit 9
+        fi
+    fi
+    if [ "$idle" -eq 1 ]; then
+        if [ "$ok" -eq 1 ]; then
             # The <tool_call>-as-text failure applies to any model that writes its calls as text.
             if jq -r '.result // "" | tostring' <<<"$res" | oc_has_tool_calls_as_text; then
                 say "$tag BRIEF SESSION ERROR (result success): final message holds tool calls written as text; resume the session to continue with real tool calls"; exit 9
             fi
-            say "$tag IDLE: result=success ($(jq -r '"\(.num_turns // "?") turns"' <<<"$res"))"; exit 0
+            if [ "$alive" -eq 1 ] && [ -e "$d/stopped" ]; then
+                say "$tag IDLE: result=success (turn $nres, $(jq -r '"\(.num_turns // "?") steps"' <<<"$res")); its channel is closed, the run finishes its background work and exits"
+            elif [ "$alive" -eq 1 ]; then
+                say "$tag IDLE: result=success (turn $nres, $(jq -r '"\(.num_turns // "?") steps"' <<<"$res")); the run waits for a message (claude-send.sh), or --stop to end it"
+            else
+                say "$tag IDLE: result=success (turn $nres, $(jq -r '"\(.num_turns // "?") steps"' <<<"$res")); the run has ended"
+            fi
+            exit 0
         fi
+        # Recorded, so the same result is not reported again once a later turn starts ("continue").
+        key="claude-result:$(printf '%s' "$res" | sha1sum | cut -c1-20)"
+        grep -qxF "$key" "$d/seen-errors" 2>/dev/null || echo "$key" >> "$d/seen-errors"
         say "$tag BRIEF SESSION ERROR: result $(jq -c '{subtype, is_error, result: ((.result // "") | tostring | .[0:400]), errors}' <<<"$res")"; exit 9
     fi
-    if [ -f "$d/claude.pid" ] && { read -r pid; read -r st; } < "$d/claude.pid" && [[ "$pid" =~ ^[0-9]+$ ]] \
-            && [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ]; then alive=1; fi
     if [ "$alive" -eq 0 ]; then
-        say "$tag BRIEF SESSION ERROR: the run is gone with no result event; stderr.log: $(tail -3 "$d/stderr.log" 2>/dev/null | tr '\n' ' ')"; exit 9
+        say "$tag BRIEF SESSION ERROR: the run is gone without a result for its last message ($nres result(s), $nsent message(s)); stderr.log: $(tail -3 "$d/stderr.log" 2>/dev/null | tr '\n' ' ')"; exit 9
     fi
     age=$(( $(date +%s) - $(stat -c %Y "$f") ))
     if [ "$age" -ge "$stall" ]; then say "$tag STALLED: no new stream line for $(( age / 60 )) min"; exit 7; fi

@@ -7,7 +7,8 @@ MODELS='{"subscriptions": {"go": {}, "km": {}},
 SID=11111111-2222-3333-4444-555555555555
 g() { git -c init.defaultBranch=main "$@"; }
 # The owner's repo with the brief on brief/07a; sudo and the launcher are fakes: sudo drops
-# "-n -u <user>" and runs the rest, the launcher records its arguments and plays $FAKE_STREAM.
+# "-n -u <user>" and runs the rest, the launcher records its arguments, plays $FAKE_STREAM and reads
+# its first message from the FIFO.
 setup_project() {
     g init -q "$HOME/repo"; g -C "$HOME/repo" commit -q --allow-empty -m base
     g -C "$HOME/repo" switch -q -c brief/07a; mkdir -p "$HOME/repo/docs"; echo "# Brief" > "$HOME/repo/docs/07a.md"
@@ -25,12 +26,19 @@ XEOF
     cat > "$TEST_TMP/launcher" <<'XEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$FAKE_DIR/launcher.args"; echo -- >> "$FAKE_DIR/launcher.args"
-cat "$FAKE_STREAM"; sleep "${FAKE_SLEEP:-0}"
+cat "$FAKE_STREAM"
+# As the real run: its first message arrives as a stream-json line on the FIFO.
+if [ -n "${FAKE_EXIT_EARLY:-}" ]; then exit 1; fi
+# FAKE_LATE_OPEN: a run that opens its stdin only after that many seconds, then reads to the end.
+if [ -n "${FAKE_LATE_OPEN:-}" ]; then sleep "$FAKE_LATE_OPEN"; timeout 20 cat < "$FAKE_FIFO" > "$FAKE_DIR/all.messages"; exit 0; fi
+if [ -n "${FAKE_READ_ALL:-}" ]; then timeout 20 cat < "$FAKE_FIFO" > "$FAKE_DIR/all.messages"; exit 0; fi
+timeout 10 head -n1 < "$FAKE_FIFO" > "$FAKE_DIR/first.message"
+sleep "${FAKE_SLEEP:-0}"
 XEOF
     chmod +x "$TEST_TMP/bin/sudo" "$TEST_TMP/launcher"
     printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}" '{"type":"assistant"}' > "$TEST_TMP/stream"
 }
-start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT="${CLAUDE_INIT_WAIT:-5}" \
+start() { FAKE_DIR="$TEST_TMP" FAKE_STREAM="$TEST_TMP/stream" FAKE_FIFO="$TEST_TMP/exchange/07a/input" PATH="$TEST_TMP/bin:$PATH" CLAUDE_INIT_WAIT="${CLAUDE_INIT_WAIT:-5}" \
           CHARGEHAND_SHARE=/usr/local/share/chargehand bash "$SCRIPT" --project demo --tag 07a --brief docs/07a.md --no-push "$@"; }
 D() { echo "$HARNESS_STATE_DIR/demo/briefs/07a"; }
 
@@ -126,5 +134,121 @@ test_needs_a_claude_sandbox_implementer_and_the_exchange_folder() {
     rm -rf "$TEST_TMP/exchange"
     out="$(start --role implementer=claude-sandbox/sonnet 2>&1)"; assert_eq "no exchange folder: exit 2" "$?" "2"
     assert_contains "says setup" "$out" "re-run setup-agent-user.sh"
+}
+# The message channel: the launch message is the first stream-json line on the FIFO; claude-send.sh
+# adds more; --stop closes the channel and the run reads end-of-input.
+SEND="$HARNESS_ROOT/skills/running-briefs/scripts/claude-send.sh"
+send() { bash "$SEND" --project demo --tag 07a "$@"; }
+test_the_launch_message_goes_through_the_fifo() {
+    setup_project
+    FAKE_SLEEP=2 start >/dev/null 2>&1; assert_eq "exit 0" "$?" "0"
+    f="$TEST_TMP/exchange/07a/input"
+    if [ -p "$f" ]; then ok "a FIFO"; else fail "a FIFO"; fi
+    assert_eq "readable by the agent, writable only by the owner" "$(stat -c %a "$f")" "644"
+    assert_eq "a user message line" "$(jq -r '[.type, .message.role] | join(" ")' "$TEST_TMP/first.message")" "user user"
+    assert_contains "the launch message" "$(jq -r .message.content "$TEST_TMP/first.message")" "docs/07a.md"
+    assert_eq "recorded once" "$(wc -l < "$(D)/sent.jsonl")" "1"
+    assert_eq "recorded text = launch.txt" "$(jq -r .text "$(D)/sent.jsonl")" "$(cat "$(D)/launch.txt")"
+    { read -r hp; read -r _; } < "$(D)/input.pid"
+    if [ -e "/proc/$hp" ]; then ok "holder runs with the run"; else fail "holder runs with the run"; fi
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+    for _ in $(seq 80); do [ -e "/proc/$hp" ] || break; sleep 0.1; done
+    if [ -e "/proc/$hp" ]; then fail "holder ends with the run"; kill "$hp"; else ok "holder ends with the run"; fi
+}
+test_send_adds_messages_and_stop_ends_the_run() {
+    setup_project
+    FAKE_READ_ALL=1 start >/dev/null 2>&1; assert_eq "launch: exit 0" "$?" "0"
+    out="$(send --text 'Fix finding 1: "quotes", $(no) `subst`' 2>&1)"; assert_eq "send: exit 0" "$?" "0"
+    assert_contains "says which" "$out" "sent message 2 to 07a"
+    out="$(send --stop 2>&1)"; assert_eq "stop: exit 0" "$?" "0"; assert_contains "says so" "$out" "closed the message channel"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+    if [ -e "/proc/$pid" ]; then fail "the run read end-of-input and ended"; else ok "the run read end-of-input and ended"; fi
+    assert_eq "two lines reached the run" "$(wc -l < "$TEST_TMP/all.messages")" "2"
+    assert_eq "the follow-up, verbatim" "$(sed -n 2p "$TEST_TMP/all.messages" | jq -r .message.content)" 'Fix finding 1: "quotes", $(no) `subst`'
+    assert_eq "both recorded" "$(wc -l < "$(D)/sent.jsonl")" "2"
+    if [ -e "$(D)/stopped" ]; then ok "stop recorded"; else fail "stop recorded"; fi
+    out="$(send --text again 2>&1)"; assert_eq "after the run: refused" "$?" "2"; assert_contains "says why" "$out" "the run is not going"
+}
+test_send_refuses_bad_use() {
+    setup_project
+    out="$(send --text x 2>&1)"; assert_eq "no sandbox-Claude brief: exit 2" "$?" "2"; assert_contains "says why" "$out" "not a sandbox-Claude brief"
+    out="$(send 2>&1)"; assert_eq "nothing to send: exit 2" "$?" "2"; assert_contains "says so" "$out" "exactly one of"
+    out="$(send --text x --stop 2>&1)"; assert_eq "two at once: exit 2" "$?" "2"
+    FAKE_READ_ALL=1 start >/dev/null 2>&1
+    out="$(send --text '   ' 2>&1)"; assert_eq "empty: exit 2" "$?" "2"; assert_contains "says so" "$out" "empty"
+    big="$(head -c 50000 /dev/zero | tr '\0' x)"
+    out="$(send --text "$big" 2>&1)"; assert_eq "too long: exit 2" "$?" "2"; assert_contains "says so" "$out" "the message is too long"
+    assert_eq "nothing recorded for it" "$(wc -l < "$(D)/sent.jsonl")" "1"
+    assert_eq "the record is the owner's alone" "$(stat -c %a "$(D)/sent.jsonl")" "600"
+    send --stop >/dev/null 2>&1
+    out="$(send --text late 2>&1)"; assert_eq "channel closed: exit 2" "$?" "2"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+}
+test_a_write_the_run_does_not_take_marks_the_channel_broken() {
+    setup_project
+    FAKE_SLEEP=30 start >/dev/null 2>&1; assert_eq "launch: exit 0" "$?" "0"
+    m="$(head -c 40000 /dev/zero | tr '\0' a)"
+    CLAUDE_SEND_TIMEOUT=2 send --text "$m" >/dev/null 2>&1; assert_eq "first fits in the pipe" "$?" "0"
+    out="$(CLAUDE_SEND_TIMEOUT=2 send --text "$m" 2>&1)"; assert_eq "second: the run does not read, exit 2" "$?" "2"
+    assert_contains "says broken" "$out" "marked broken"
+    if [ -e "$(D)/broken" ]; then ok "broken recorded"; else fail "broken recorded"; fi
+    out="$(send --text small 2>&1)"; assert_eq "nothing more is sent" "$?" "2"; assert_contains "says why" "$out" "channel is broken"
+    assert_eq "only what went whole is recorded" "$(wc -l < "$(D)/sent.jsonl")" "2"
+    send --stop >/dev/null 2>&1
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; kill "$pid" 2>/dev/null; wait_gone "$pid"
+    # The documented recovery: --stop, then resume. The new run has a new channel.
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-3333-4444-555555555555"}' > "$TEST_TMP/stream"
+    FAKE_READ_ALL=1 start --resume >/dev/null 2>&1; assert_eq "resume after broken: exit 0" "$?" "0"
+    if [ -e "$(D)/broken" ]; then fail "the new run's channel is not broken"; else ok "the new run's channel is not broken"; fi
+    if [ -e "$(D)/broken.prev1" ]; then ok "the old mark kept with the old run"; else fail "the old mark kept with the old run"; fi
+    send --text "after recovery" >/dev/null 2>&1; assert_eq "messages flow again" "$?" "0"
+    send --stop >/dev/null 2>&1; { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+}
+test_a_huge_file_is_refused_before_the_fifo() {
+    setup_project
+    FAKE_READ_ALL=1 start >/dev/null 2>&1
+    head -c 140000 /dev/zero | tr '\0' b > "$TEST_TMP/huge.txt"; printf 'see the notes\n' > "$TEST_TMP/small.txt"
+    out="$(send --file "$TEST_TMP/huge.txt" 2>&1)"; assert_eq "huge: exit 2" "$?" "2"; assert_contains "says too long" "$out" "the message is too long"
+    send --file "$TEST_TMP/small.txt" >/dev/null 2>&1; assert_eq "small file: exit 0" "$?" "0"
+    send --stop >/dev/null 2>&1
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+    assert_eq "the run got the launch line and the file, no empty line" "$(wc -l < "$TEST_TMP/all.messages")" "2"
+    assert_eq "the file's text" "$(sed -n 2p "$TEST_TMP/all.messages" | jq -r .message.content)" "see the notes"
+}
+test_send_refuses_a_swapped_fifo_and_a_dead_holder() {
+    setup_project
+    FAKE_SLEEP=15 start >/dev/null 2>&1
+    f="$TEST_TMP/exchange/07a/input"; mv "$f" "$f.real"; ln -s "$f.real" "$f"
+    out="$(send --text x 2>&1)"; assert_eq "symlink: exit 2" "$?" "2"; assert_contains "says no FIFO" "$out" "no FIFO"
+    rm "$f"; mv "$f.real" "$f"
+    { read -r hp; read -r _; } < "$(D)/input.pid"; kill "$hp"; for _ in $(seq 30); do [ -e "/proc/$hp" ] || break; sleep 0.1; done
+    out="$(send --text x 2>&1)"; assert_eq "holder gone: exit 2" "$?" "2"; assert_contains "says closed" "$out" "channel is closed"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; kill "$pid" 2>/dev/null; wait_gone "$pid"
+}
+test_a_run_that_dies_before_its_launch_message_is_reported() {
+    setup_project; echo 'not json' > "$TEST_TMP/stream"
+    out="$(FAKE_EXIT_EARLY=1 start 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "the message did not arrive" "$out" "the launch message did not reach the run"
+    assert_contains "and why the run ended" "$out" "the run ended without its launch message"
+}
+test_resume_keeps_the_earlier_runs_messages() {
+    setup_project
+    FAKE_READ_ALL=1 start >/dev/null 2>&1; send --stop >/dev/null 2>&1
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-3333-4444-555555555555"}' > "$TEST_TMP/stream"
+    FAKE_READ_ALL=1 start --resume >/dev/null 2>&1; assert_eq "resume: exit 0" "$?" "0"
+    assert_eq "earlier messages kept" "$(wc -l < "$(D)/sent.jsonl.prev1")" "1"
+    assert_eq "new run, its own record" "$(wc -l < "$(D)/sent.jsonl")" "1"
+    if [ -e "$(D)/stopped" ]; then fail "stopped cleared for the new run"; else ok "stopped cleared for the new run"; fi
+    send --stop >/dev/null 2>&1; { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"
+}
+test_a_refused_launch_message_never_leaves_a_run_stuck() {
+    setup_project
+    out="$(CLAUDE_MESSAGE_MAX=10 FAKE_LATE_OPEN=3 CLAUDE_INIT_WAIT=15 start 2>&1)"; assert_eq "exit 2, never 0" "$?" "2"
+    assert_contains "says the message did not arrive" "$out" "the launch message did not reach the run"
+    assert_not_contains "never says the run goes on" "$out" "the run goes on"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"
+    if [ -e "/proc/$pid" ]; then fail "the late-opening run reached end-of-input and ended"; kill "$pid"; else ok "the late-opening run reached end-of-input and ended"; fi
+    assert_eq "it read nothing" "$(wc -c < "$TEST_TMP/all.messages")" "0"
 }
 run_tests

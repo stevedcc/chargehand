@@ -64,7 +64,7 @@ claude_project() {
     git clone -q --bare "$TEST_TMP/src" "$TEST_TMP/mirror.git"
     git clone -q -b main "$TEST_TMP/mirror.git" "$TEST_TMP/clone"
     mkdir -p "$TEST_TMP/x/07a" "$TEST_TMP/etc"
-    echo 'the prompt; $(touch /tmp/pwned) `x`' > "$TEST_TMP/x/07a/prompt.md"; echo 'the rules' > "$TEST_TMP/x/07a/system.md"
+    echo 'the rules' > "$TEST_TMP/x/07a/system.md"; mkfifo -m 0644 "$TEST_TMP/x/07a/input"
     write_project "$NAME" "{\"agent_clone\": \"$TEST_TMP/clone\", \"mirror\": \"$TEST_TMP/mirror.git\", \"target_branch\": \"main\",
       \"exchange\": \"$TEST_TMP/x\"${1:+, $1}}"
     ( . "$HARNESS_ROOT/scripts/lib/harness.sh"; . "$HARNESS_ROOT/scripts/lib/render.sh"
@@ -72,6 +72,11 @@ claude_project() {
     chmod 644 "$TEST_TMP/etc/$NAME.env"
 }
 launch() { FAKE_DIR="$TEST_TMP" PATH="$TEST_TMP/fakebin:$PATH" CHARGEHAND_ETC="$TEST_TMP/etc" bash "$SCRIPT" "$@"; }
+# feed [LINE]: a writer that puts one message line into the FIFO and closes it (end of input), as
+# the owner's holder and claude-send.sh do; bounded, so a launch that never opens the FIFO leaves
+# nothing behind.
+FEED_LINE='{"type":"user","message":{"role":"user","content":"the prompt; $(touch /tmp/pwned) `x`"}}'
+feed() { ( timeout 20 bash -c 'printf "%s\n" "$1" > "$2"' _ "${1:-$FEED_LINE}" "$TEST_TMP/x/07a/input" ) & }
 after_each() { rm -f "$REAL_HOME/.local/state/chargehand-claude/$NAME".*.lock; }
 # args_have A B C: the recorded bwrap arguments hold A, B, C on consecutive lines.
 args_have() {
@@ -82,12 +87,12 @@ args_have() {
 test_claude_run_arguments_binds_and_worktree() {
     podman_ok || { echo "  skip  no podman socket"; return; }
     fake_bwrap; claude_install; claude_config; claude_project
-    out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"
+    feed; out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"
     assert_eq "exit 0" "$?" "0"
     assert_contains "stream on stdout" "$out" '"subtype":"init"'
     assert_eq "claude's arguments" "$(tr '\n' ' ' < "$TEST_TMP/claude.args")" \
-        "-p --verbose --output-format stream-json --dangerously-skip-permissions --strict-mcp-config --mcp-config {\"mcpServers\":{}} --model opus --append-system-prompt-file $TEST_TMP/x/07a/system.md "
-    assert_eq "prompt on stdin, verbatim" "$(cat "$TEST_TMP/claude.stdin")" 'the prompt; $(touch /tmp/pwned) `x`'
+        "-p --verbose --input-format stream-json --output-format stream-json --dangerously-skip-permissions --strict-mcp-config --mcp-config {\"mcpServers\":{}} --model opus --append-system-prompt-file $TEST_TMP/x/07a/system.md "
+    assert_eq "message line from the FIFO on stdin, verbatim" "$(cat "$TEST_TMP/claude.stdin")" "$FEED_LINE"
     assert_eq "runs in the brief's worktree" "$(cat "$TEST_TMP/claude.pwd")" "$TEST_TMP/clone/.worktrees/07a"
     assert_eq "worktree on brief/07a" "$(git -C "$TEST_TMP/clone/.worktrees/07a" branch --show-current)" "brief/07a"
     assert_eq "from origin/brief/07a" "$(git -C "$TEST_TMP/clone/.worktrees/07a" log -1 --format=%s)" "brief 07a"
@@ -106,8 +111,8 @@ test_claude_resume_continues_the_session_in_the_existing_worktree() {
     fake_bwrap; claude_install; claude_config; claude_project
     out="$(launch --claude --project "$NAME" --tag 07a --model sonnet --resume 11111111-2222-3333-4444-555555555555 2>&1)"
     assert_eq "no worktree yet: exit 2" "$?" "2"; assert_contains "says so" "$out" "no worktree"
-    launch --claude --project "$NAME" --tag 07a --model opus >/dev/null 2>&1
-    launch --claude --project "$NAME" --tag 07a --model sonnet --resume 11111111-2222-3333-4444-555555555555 >/dev/null 2>&1
+    feed; launch --claude --project "$NAME" --tag 07a --model opus >/dev/null 2>&1
+    feed; launch --claude --project "$NAME" --tag 07a --model sonnet --resume 11111111-2222-3333-4444-555555555555 >/dev/null 2>&1
     assert_eq "exit 0" "$?" "0"
     assert_contains "resume passed" "$(tr '\n' ' ' < "$TEST_TMP/claude.args")" "--model sonnet --append-system-prompt-file $TEST_TMP/x/07a/system.md --resume 11111111-2222-3333-4444-555555555555"
 }
@@ -131,6 +136,16 @@ test_claude_needs_the_engine_enabled_and_the_launch_files() {
     claude_config; claude_project 2>/dev/null; rm "$TEST_TMP/x/07a/system.md"
     out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"
     assert_eq "no system.md: exit 2" "$?" "2"; assert_contains "names it" "$out" "system.md"
+    echo 'the rules' > "$TEST_TMP/x/07a/system.md"; rm -f "$TEST_TMP/x/07a/input"
+    out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"
+    assert_eq "no FIFO: exit 2" "$?" "2"; assert_contains "names it" "$out" "no FIFO $TEST_TMP/x/07a/input"
+    echo 'not a fifo' > "$TEST_TMP/x/07a/input"
+    out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"; assert_eq "a plain file: exit 2" "$?" "2"
+    rm "$TEST_TMP/x/07a/input"; mkfifo "$TEST_TMP/elsewhere"; ln -s "$TEST_TMP/elsewhere" "$TEST_TMP/x/07a/input"
+    out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"; assert_eq "a symlink to a FIFO: exit 2" "$?" "2"
+    rm "$TEST_TMP/x/07a/input"; mkfifo -m 0666 "$TEST_TMP/x/07a/input"; chmod 0666 "$TEST_TMP/x/07a/input"
+    out="$(launch --claude --project "$NAME" --tag 07a --model opus 2>&1)"; assert_eq "writable by others: exit 2" "$?" "2"
+    assert_contains "says so" "$out" "writable by group or others"
 }
 test_serve_never_gets_claudes_files() {
     fake_bwrap; claude_install; claude_config; claude_project

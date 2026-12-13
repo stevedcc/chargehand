@@ -5,7 +5,11 @@
 # addition (the brief's launch message; the installed implementer rules with their Claude addendum)
 # to the exchange folder, starts the launcher's --claude form detached, and records its state under
 # ~/.local/state/chargehand: engine, claude.pid (PID and start time), stream.jsonl (stdout),
-# stderr.log, launch.txt, and sid (the session id from the stream's init event).
+# stderr.log, launch.txt, sid (the session id from the stream's init event), and the message channel
+# (scripts/lib/claude.sh): input.pid, sent.jsonl, send.err (why a launch message failed). The run is
+# interactive: it reads its messages from the FIFO input in the exchange folder, the launch message
+# first; after each turn it waits for the next (claude-send.sh) until the channel is closed
+# (claude-send.sh --stop).
 # Usage: start-sandbox-claude-brief.sh --project <name> --tag <tag> --brief <path in repo>
 #        [--role implementer=claude-sandbox/<model>] [--first-instance K] [--extra <text>]
 #        [--no-push] [--resume] [--dry-run]
@@ -19,7 +23,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
-for lib in harness models render; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
+for lib in harness models render claude; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
 project= tag= brief= extra= first= push=1 dry=0 resume=0 relaunch=0; roles=()
 while [ $# -gt 0 ]; do
@@ -33,7 +37,7 @@ while [ $# -gt 0 ]; do
         --no-push) push=0; shift ;;
         --resume) resume=1; shift ;;
         --dry-run) dry=1; shift ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -59,7 +63,7 @@ init_sid() {
 if [ "$resume" -eq 1 ]; then
     [ "$(cat "$dir/engine" 2>/dev/null)" = claude-sandbox ] \
         || die "brief $tag is not a sandbox-Claude brief ($dir/engine); an OpenCode brief resumes with start-brief.sh --resume"
-    run_alive && die "brief $tag's run is still going (claude.pid); let it finish or wait for the watcher"
+    run_alive && die "brief $tag's run is still going (claude.pid): close its channel first (claude-send.sh --project $project --tag $tag --stop), then wait for the watcher"
     prev="$(cat "$dir/sid" 2>/dev/null || true)"
     [ -n "$prev" ] || prev="$(init_sid "$dir/stream.jsonl")"
     [[ "$prev" =~ $UUID_RE ]] || die "brief $tag has no session id to resume (sid, or an init event in stream.jsonl); launch it without --resume"
@@ -70,7 +74,7 @@ elif [ -e "$dir/engine" ] || [ -s "$dir/sid" ]; then
     # session to resume: launching again is the way on (its files are kept as *.prev<n>, below).
     # Anything else was launched already.
     [ ! -s "$dir/sid" ] && ! [[ "$(init_sid "$dir/stream.jsonl")" =~ $UUID_RE ]] && ! run_alive \
-        || die "brief $tag was launched already ($dir); to continue it use --resume"
+        || die "brief $tag was launched already ($dir); to talk to a live run use claude-send.sh, to continue an ended one use --resume (close a live run first with claude-send.sh --stop)"
     relaunch=1
 fi
 
@@ -137,12 +141,14 @@ xdir="$xroot/$tag"
   printf '%s\n' "$msg" > "$xdir/prompt.md.$$" && mv -f "$xdir/prompt.md.$$" "$xdir/prompt.md" || exit 1
   printf '%s\n' "$system" > "$xdir/system.md.$$" && mv -f "$xdir/system.md.$$" "$xdir/system.md" || exit 1 ) \
     || die "could not write the launch files in $xdir"
+# The message channel: the launch message goes through it first, follow-ups with claude-send.sh.
+claude_make_fifo "$xdir"
 
 mkdir -p "$dir"
 if [ "$resume" -eq 1 ] || [ "$relaunch" -eq 1 ]; then
     # Keep the earlier run: its stream (cost, the record of what happened) and the way back to it.
     k=1; while [ -e "$dir/stream.jsonl.prev$k" ] || [ -e "$dir/sid.prev$k" ]; do k=$((k + 1)); done
-    for f in stream.jsonl stderr.log sid launch.txt; do
+    for f in stream.jsonl stderr.log sid launch.txt sent.jsonl broken; do
         if [ -e "$dir/$f" ]; then mv "$dir/$f" "$dir/$f.prev$k"; fi
     done
     if [ "$resume" -eq 1 ]; then
@@ -155,7 +161,8 @@ printf '%s\n' claude-sandbox > "$dir/engine"
 printf '%s\n' "$brief" > "$dir/brief.txt"
 printf '%s\n' "$msg" > "$dir/launch.txt"
 printf '%s\n' "$impl" > "$dir/model.txt"
-rm -f "$dir/seen-errors"
+# A new run gets a new channel: a broken or stopped mark belonged to the last one.
+rm -f "$dir/seen-errors" "$dir/stopped" "$dir/sent.jsonl" "$dir/broken"
 : > "$dir/stream.jsonl"
 
 # Detached: its own session (setsid), no terminal, no shell job; the run outlives this script.
@@ -168,22 +175,38 @@ pid=$!
 st="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20 || true)"
 ( umask 077; printf '%s\n%s\n' "$pid" "${st:-gone}" > "$dir/claude.pid.$$" ) && mv -f "$dir/claude.pid.$$" "$dir/claude.pid"
 echo "chargehand: started the sandbox-Claude run of $tag on $impl (PID $pid); stream in $dir/stream.jsonl" >&2
+# The holder keeps the channel open while the run lives; then the launch message, the first line.
+claude_hold "$dir" "$xdir"
+# A launch message that does not reach the run ends it (closing the channel lets it through to
+# end-of-input even if it never opened the FIFO); the wait below then reports why it ended.
+sendfail=0
+if ! claude_send "$dir" "$xdir" "$msg" 2>"$dir/send.err"; then
+    sendfail=1
+    echo "chargehand: the launch message did not reach the run: $(agent_text < "$dir/send.err")" >&2
+    claude_stop "$dir" "$xdir"
+fi
 
 wait_s="${CLAUDE_INIT_WAIT:-60}" t=0
 while :; do
     sid="$(init_sid "$dir/stream.jsonl")"
-    if [ -n "$sid" ]; then
+    # Without its launch message the run is never a success: wait for it to end and say why.
+    if [ -n "$sid" ] && [ "$sendfail" -eq 0 ]; then
         [[ "$sid" =~ $UUID_RE ]] || die "the init event's session id is not a uuid: $(agent_text <<<"$sid")"
         printf '%s\n' "$sid" > "$dir/sid"; echo "$sid"; exit 0
     fi
     if ! run_alive; then
         sleep 0.2; sid="$(init_sid "$dir/stream.jsonl")"
-        if [ -n "$sid" ] && [[ "$sid" =~ $UUID_RE ]]; then printf '%s\n' "$sid" > "$dir/sid"; echo "$sid"; exit 0; fi
-        echo "chargehand: the run ended before its init event; stderr.log says:" >&2
+        if [ "$sendfail" -eq 0 ] && [ -n "$sid" ] && [[ "$sid" =~ $UUID_RE ]]; then printf '%s\n' "$sid" > "$dir/sid"; echo "$sid"; exit 0; fi
+        if [ "$sendfail" -eq 1 ]; then echo "chargehand: the run ended without its launch message; stderr.log says:" >&2
+        else echo "chargehand: the run ended before its init event; stderr.log says:" >&2; fi
         tail -5 "$dir/stderr.log" 2>/dev/null | agent_text >&2
         exit 2
     fi
     [ "$t" -lt "$((wait_s * 5))" ] || break
     sleep 0.2; t=$((t + 1))
 done
+if [ "$sendfail" -eq 1 ]; then
+    echo "chargehand: the run did not get its launch message and is still going after ${wait_s}s: close it (claude-send.sh --project $project --tag $tag --stop), then launch again" >&2
+    exit 2
+fi
 echo "chargehand: no init event within ${wait_s}s; the run goes on, and watch.sh records the session id when it comes" >&2

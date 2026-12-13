@@ -25,8 +25,9 @@
 #   chargehand-sandbox --verify --project <name> <sha>  clean checkout of <sha>, build, all suites
 #   chargehand-sandbox --claude --project <name> --tag <tag> --model <model> [--resume <session-id>]
 #       claude -p (stream-json on stdout) in the agent clone's .worktrees/<tag>, which it creates
-#       from origin/brief/<tag> on a first run. The prompt and the system-prompt addition are the
-#       files prompt.md and system.md in <EXCHANGE>/<tag> (the owner writes them; never arguments).
+#       from origin/brief/<tag> on a first run. Its messages are stream-json lines read from the
+#       FIFO input in <EXCHANGE>/<tag>, its system-prompt addition the file system.md there (the
+#       owner writes both; never arguments). It runs until the owner closes the FIFO.
 #       Permission checks are skipped: bubblewrap and the agent user are the boundary.
 #
 # Exit codes: 0 ok (verify: build and every suite passed); 10 verify ran and the build, a suite or
@@ -132,11 +133,18 @@ fi
 if [ "$mode" = claude ]; then
     [ -x "$CBIN" ] || { echo "chargehand-sandbox: no Claude Code at $CBIN: install it as $(id -un) (see setup's closing instructions)" >&2; exit 2; }
     XDIR="$EXCHANGE/$tag"
-    for f in prompt.md system.md; do
-        if [ ! -f "$XDIR/$f" ] || [ -L "$XDIR/$f" ]; then
-            echo "chargehand-sandbox: no $XDIR/$f (start-sandbox-claude-brief.sh writes it)" >&2; exit 2
-        fi
-    done
+    if [ ! -f "$XDIR/system.md" ] || [ -L "$XDIR/system.md" ]; then
+        echo "chargehand-sandbox: no $XDIR/system.md (start-sandbox-claude-brief.sh writes it)" >&2; exit 2
+    fi
+    # The run's messages arrive on a FIFO the owner writes (the owner's, read-only to the agent).
+    if [ ! -p "$XDIR/input" ] || [ -L "$XDIR/input" ]; then
+        echo "chargehand-sandbox: no FIFO $XDIR/input (start-sandbox-claude-brief.sh makes it)" >&2; exit 2
+    fi
+    # The agent cannot write it because of its mode and owner (the read-only bind does not stop
+    # writes to a FIFO): no write for group or others.
+    if (( 8#$(stat -c %a "$XDIR/input") & 8#022 )); then
+        echo "chargehand-sandbox: $XDIR/input is writable by group or others; refusing (it must be 0644, the owner's)" >&2; exit 2
+    fi
 fi
 mkdir -p "$PRIVATE_TMP" "$HOME/.config/opencode" "$HOME/.local/share/opencode" \
          "$HOME/.local/state/opencode" "$HOME/.cache/opencode"
@@ -288,8 +296,10 @@ exit $fail
 EOF
 
 # A Claude Code run: the brief's worktree (made from origin/brief/<tag> on a first run; a resume
-# needs it to exist), then claude, headless, its stream-json on stdout. The prompt arrives on stdin
-# and the system-prompt addition as a file, both from the read-only exchange folder; no MCP servers.
+# needs it to exist), then claude, headless, its stream-json on stdout. Its messages arrive as
+# stream-json lines on stdin from the FIFO "input" (the launch message first, then whatever the
+# orchestrator sends; the run ends when the owner closes it), the system-prompt addition as a file,
+# both in the read-only exchange folder; no MCP servers.
 read -r -d '' CLAUDE_RUN <<'EOF' || true
 set -euo pipefail
 cd "$SRC"
@@ -307,9 +317,9 @@ fi
 [ -d "$wt" ] || { echo "chargehand-sandbox: no worktree $SRC/$wt to resume in" >&2; exit 2; }
 cd "$wt"
 more=(); [ -z "$RESUME" ] || more=(--resume "$RESUME")
-exec "$CLAUDE_BIN" -p --verbose --output-format stream-json --dangerously-skip-permissions \
+exec "$CLAUDE_BIN" -p --verbose --input-format stream-json --output-format stream-json --dangerously-skip-permissions \
     --strict-mcp-config --mcp-config '{"mcpServers":{}}' --model "$MODEL" \
-    --append-system-prompt-file "$XDIR/system.md" "${more[@]}" < "$XDIR/prompt.md"
+    --append-system-prompt-file "$XDIR/system.md" "${more[@]}" < "$XDIR/input"
 EOF
 
 # Verification: a clean checkout of SHA from the agent clone, the project's build, its test suites
