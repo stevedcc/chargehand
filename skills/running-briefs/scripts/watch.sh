@@ -70,15 +70,19 @@ say() { echo "[$(( ($(date +%s) - start) / 60 )) min] $*" | agent_text; }   # me
 # check_claude TAG: one look at a sandbox-Claude brief; exits when something needs the orchestrator.
 # Lines are parsed one by one (fromjson?), so a line still being written is skipped, not fatal.
 check_claude() {
-    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res pid st alive=0 age
+    local tag="$1" d="${dirs[$1]}" f="${dirs[$1]}/stream.jsonl" s ev key res ok pid st alive=0 age
     if [ ! -s "$d/sid" ]; then
         s="$(jq -rR 'fromjson? // empty | select(.type == "system" and .subtype == "init") | .session_id // empty' "$f" 2>/dev/null | head -1)"
         if [[ "$s" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then printf '%s\n' "$s" > "$d/sid"; fi
     fi
+    res="$(jq -cR 'fromjson? // empty | select(.type == "result")' "$f" 2>/dev/null | tail -1)"
+    # A run that ended with a success result recovered from whatever went wrong on the way (a
+    # rejected rate-limit event it waited out, a retry that then worked): its errors do not count.
+    ok=0; [ -z "$res" ] || ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null || ok=1
     # Rate-limit and authentication errors: a rejected rate_limit_event, an assistant message that
     # carries an error, an API retry because of authentication or billing. Each once (keyed by the
     # line), with its message.
-    while IFS= read -r ev; do
+    [ "$ok" -eq 1 ] || while IFS= read -r ev; do
         [ -n "$ev" ] || continue
         key="claude:$(printf '%s' "$ev" | sha1sum | cut -c1-20)"
         if ! grep -qxF "$key" "$d/seen-errors" 2>/dev/null; then
@@ -93,11 +97,10 @@ check_claude() {
           elif .type == "system" and .subtype == "api_retry" and ((.error // "") | tostring | test("auth|billing"; "i")) then
               {event: "api retry", error: .error, status: .error_status, attempt}
           else empty end' "$f" 2>/dev/null)
-    res="$(jq -cR 'fromjson? // empty | select(.type == "result")' "$f" 2>/dev/null | tail -1)"
     if [ -n "$res" ]; then
         if jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null; then
             # The <tool_call>-as-text failure applies to any model that writes its calls as text.
-            if jq -r '.result // "" | tostring' <<<"$res" | grep -qF '<tool_call>'; then
+            if jq -r '.result // "" | tostring' <<<"$res" | oc_has_tool_calls_as_text; then
                 say "$tag BRIEF SESSION ERROR (result success): final message holds tool calls written as text; resume the session to continue with real tool calls"; exit 9
             fi
             say "$tag IDLE: result=success ($(jq -r '"\(.num_turns // "?") turns"' <<<"$res"))"; exit 0

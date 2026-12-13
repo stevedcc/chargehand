@@ -248,6 +248,15 @@ test_claude_rate_limit_is_exit_9_once() {
     assert_contains "and the limit" "$out" "five_hour"
     watch 09c >/dev/null; assert_eq "reported once: then still running" "$?" "1"
 }
+test_claude_success_after_a_rejected_rate_limit_is_exit_0() {
+    claude_brief 09c dead "$CL_INIT" '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1790000000}}' \
+        '{"type":"result","subtype":"success","is_error":false,"result":"All items done.","num_turns":40}'
+    out="$(watch 09c)"; assert_eq "exit 0: the run recovered" "$?" "0"; assert_contains "idle" "$out" "09c IDLE: result=success"
+}
+test_claude_result_that_only_quotes_the_tag_is_exit_0() {
+    claude_brief 09c dead '{"type":"result","subtype":"success","is_error":false,"result":"Done; the watcher now checks for `<tool_call>` followed by a call."}'
+    watch 09c >/dev/null; assert_eq "exit 0" "$?" "0"
+}
 test_claude_authentication_error_is_exit_9() {
     claude_brief 09c live "$CL_INIT" '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Invalid API key · Please run /login"}]}}'
     out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "message in the report" "$out" "Please run /login"

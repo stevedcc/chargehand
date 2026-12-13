@@ -132,9 +132,9 @@ fi
 # The launch files, readable by the agent user (the exchange folder is the owner's; the agent can
 # only read it). Whole files: a temporary file, then mv.
 xdir="$xroot/$tag"
-( umask 022; mkdir -p "$xdir"
-  printf '%s\n' "$msg" > "$xdir/prompt.md.$$" && mv -f "$xdir/prompt.md.$$" "$xdir/prompt.md"
-  printf '%s\n' "$system" > "$xdir/system.md.$$" && mv -f "$xdir/system.md.$$" "$xdir/system.md" ) \
+( umask 022; mkdir -p "$xdir" || exit 1
+  printf '%s\n' "$msg" > "$xdir/prompt.md.$$" && mv -f "$xdir/prompt.md.$$" "$xdir/prompt.md" || exit 1
+  printf '%s\n' "$system" > "$xdir/system.md.$$" && mv -f "$xdir/system.md.$$" "$xdir/system.md" || exit 1 ) \
     || die "could not write the launch files in $xdir"
 
 mkdir -p "$dir"

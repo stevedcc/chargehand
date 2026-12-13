@@ -211,5 +211,8 @@ test_claude_sandbox_reviewer_family_and_model_name() {
     assert_contains "a Claude reviewer is the same family" "$out" "role task_review: an/claude-sonnet-4 is the same model family as the implementer"
     out="$(HARNESS_TODAY=2026-10-10 models_check "$(models_effective p 'implementer=claude-sandbox/op$us')" '{}')"
     assert_contains "a model name --model would not take" "$out" "not a model name"
+    write_project p '{"roles": {"implementer": ["go/x-1", "claude-sandbox/opus"]}}'
+    out="$(HARNESS_TODAY=2026-10-10 models_check "$(models_effective p)" '{}')"
+    assert_contains "engines mixed in one list" "$out" "mixes the claude-sandbox engine with OpenCode models"
 }
 run_tests

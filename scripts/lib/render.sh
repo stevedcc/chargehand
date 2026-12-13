@@ -81,7 +81,8 @@ render_env() {
     q PATH_PREPEND "$(jq -r '(.path_prepend // [])[]' "$f")"
     q SANDBOX_ENV "$(jq -r '(.sandbox_env // {}) | to_entries[] | "\(.key)=\(.value)"' "$f")"
     q SELFTEST_EXTRA "$(jq -r '(.selftest_extra // [])[] | "\(.name)\t\(.cmd)"' "$f")"
-    q EXCHANGE "$(exchange_dir "$f" "$2")"
+    local exch; exch="$(exchange_dir "$f" "$2")" || exit 2
+    q EXCHANGE "$exch"
     # The sandbox-Claude engine (config.json "claude_code"); a leading ~ is the agent's home.
     if claude_code_enabled; then
         q CLAUDE_ENABLED 1

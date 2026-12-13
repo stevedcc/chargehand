@@ -254,6 +254,10 @@ test_env_claude_settings_and_exchange() {
     write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main", "exchange": "/srv/x"}'
     write_config '{}'
     assert_contains "exchange key wins" "$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)" "EXCHANGE=/srv/x"
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main", "exchange": "exchange/demo"}'
+    out="$( (render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo) 2>&1 )"; assert_eq "relative exchange: exit 2" "$?" "2"
+    assert_contains "relative exchange refused" "$out" '"exchange" must be an absolute path'
+    assert_not_contains "no EXCHANGE line rendered" "$out" "EXCHANGE="
 }
 test_sandbox_claude_rules_render() {
     write_config '{"forbidden_tools": ["tswap"]}'

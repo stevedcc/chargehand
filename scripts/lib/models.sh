@@ -46,6 +46,8 @@ models_check() {
         ( $e | to_entries[] | .key as $r | select($r != "implementer") | .value[] as $m
           | select(($m | prov) == "claude-sandbox")
           | "role \($r): \($m): the claude-sandbox engine only implements; this role needs an OpenCode model" ),
+        ( $e.implementer // [] | select(any(.[]; prov == "claude-sandbox") and any(.[]; prov != "claude-sandbox"))
+          | "role implementer: \(join(", ")) mixes the claude-sandbox engine with OpenCode models; neither engine can fall back to the other, so name one engine'"'"'s models only" ),
         ( $e.implementer // [] | .[] as $m | select(($m | prov) == "claude-sandbox")
           | select(($m | split("/")[1:] | join("/")) | test("^[A-Za-z0-9][A-Za-z0-9._-]*(\\[1m\\])?$") | not)
           | "role implementer: \($m): not a model name Claude Code'"'"'s --model takes (letters, digits, . _ -, optional [1m])" ),

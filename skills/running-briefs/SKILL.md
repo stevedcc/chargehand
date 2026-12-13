@@ -59,7 +59,11 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   needed): 0 = a final `result` event that is a success; 9 = a `result` that is an error, the run
   gone with no `result`, a final result holding `<tool_call>` text, or a rate-limit (`rate_limit_event`
   rejected) or authentication error event, its message in the report (each event reported once);
+  a run that ends with a success `result` recovered from such events, so they do not count then;
   7 = no new stream line for the stall threshold while the run lives. Never verify after a 9.
+  To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
+  (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
+  then resume.
 - **Reviews:** after exit 0, the OpenCode reviewers, as for a Claude-subagent branch. The commits
   are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
   the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
@@ -76,6 +80,10 @@ as the implementer". `start-brief.sh` refuses such an implementer.
 - **Cost:** `brief-cost.sh` sums the `result` events of every run (usage, and the CLI's
   API-equivalent `total_cost_usd`, not billed on a subscription); exit 3 when none carries cost or
   usage.
+- **Model:** the launcher passes `--model`, but Claude Code also reads settings files the agent can
+  write (`~/.claude/settings.json`, the worktree's `.claude/settings*.json`), which can set `env`
+  or subagent models. The pin is the launch's and the rules', not a boundary; the boundary is the
+  sandbox below.
 - **Boundary:** the agent runs as the agent user in bubblewrap with permission checks off; it can
   read its own Claude credentials (as OpenCode agents read their provider logins) and nothing of
   the owner's.

@@ -92,7 +92,9 @@ exchange_dir() {
     local v
     v="$(jq -r '.exchange // empty' "$1")"
     [ -n "$v" ] || v="$(dirname "$(jq -r '.mirror // empty' "$1")")/exchange/$2"
-    expand_home "$v"
+    v="$(expand_home "$v")"
+    [[ "$v" == /?* && "$v" != *..* ]] || die "$1: \"exchange\" must be an absolute path or start with ~/ (got \"$v\")"
+    printf '%s\n' "$v"
 }
 
 # claude_code_enabled: whether config.json has a "claude_code" object (the sandbox-Claude engine:

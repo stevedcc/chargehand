@@ -274,7 +274,8 @@ Once per machine; steps 4 and 5 again for each further project.
    (`writing-retros`).
 
 Re-run step 4 (and 6) after changing a project's config, `implementer/` or the launcher: agents
-only ever see the root-owned installed copies.
+only ever see the root-owned installed copies. Then restart the server (step 7): it mounts the
+projects it finds when it starts, and launches for a project set up after that refuse until then.
 
 ## Updating OpenCode
 
