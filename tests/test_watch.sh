@@ -282,6 +282,15 @@ test_claude_an_error_an_earlier_turn_recovered_from_does_not_count() {
         "$CL_OK" '{"type":"assistant","message":{"content":[]}}'; sent 09c 2
     watch 09c >/dev/null; assert_eq "busy, not exit 9" "$?" "1"
 }
+test_claude_turn_boundary_holds_for_spaced_json() {
+    claude_brief 09c live "$CL_INIT" '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1}}' \
+        '{"type": "result", "subtype": "success", "is_error": false, "result": "done"}' '{"type":"assistant","message":{"content":[]}}'; sent 09c 2
+    watch 09c >/dev/null; assert_eq "busy, not exit 9" "$?" "1"
+}
+test_claude_an_empty_sent_record_counts_as_the_launch_message() {
+    claude_brief 09c live "$CL_INIT" '{"type":"assistant","message":{"content":[]}}'; : > "$HARNESS_STATE_DIR/demo/briefs/09c/sent.jsonl"
+    watch 09c >/dev/null; assert_eq "busy: the launch message has no result yet" "$?" "1"
+}
 test_claude_run_gone_before_answering_its_last_message_is_exit_9() {
     claude_brief 09c dead "$CL_INIT" "$CL_OK"; sent 09c 2
     out="$(watch 09c)"; assert_eq "exit 9" "$?" "9"; assert_contains "says which" "$out" "without a result for its last message (1 result(s), 2 message(s))"

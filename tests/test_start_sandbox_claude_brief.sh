@@ -173,6 +173,10 @@ test_send_refuses_bad_use() {
     out="$(send --text x --stop 2>&1)"; assert_eq "two at once: exit 2" "$?" "2"
     FAKE_READ_ALL=1 start >/dev/null 2>&1
     out="$(send --text '   ' 2>&1)"; assert_eq "empty: exit 2" "$?" "2"; assert_contains "says so" "$out" "empty"
+    big="$(head -c 50000 /dev/zero | tr '\0' x)"
+    out="$(send --text "$big" 2>&1)"; assert_eq "too long: exit 2" "$?" "2"; assert_contains "says so" "$out" "the message is too long"
+    assert_eq "nothing recorded for it" "$(wc -l < "$(D)/sent.jsonl")" "1"
+    assert_eq "the record is the owner's alone" "$(stat -c %a "$(D)/sent.jsonl")" "600"
     send --stop >/dev/null 2>&1
     out="$(send --text late 2>&1)"; assert_eq "channel closed: exit 2" "$?" "2"
     { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"

@@ -82,15 +82,16 @@ check_claude() {
     # background task's notification can start an extra turn, so more results than messages is fine).
     # A run from before the message channel has no sent.jsonl: its one message was the launch.
     nres="$(jq -cR 'fromjson? // empty | select(.type == "result") | 1' "$f" 2>/dev/null | wc -l)"
-    nsent=1; [ ! -f "$d/sent.jsonl" ] || nsent="$(wc -l < "$d/sent.jsonl")"
+    nsent="$(wc -l < "$d/sent.jsonl" 2>/dev/null || echo 0)"; [ "$nsent" -ge 1 ] || nsent=1
     last="$(jq -rR 'fromjson? // empty | .type // empty' "$f" 2>/dev/null | tail -1)"
     idle=0; [ "$last" = result ] && [ "$nres" -ge "$nsent" ] && idle=1
     # A turn that ended with a success result recovered from whatever went wrong on the way (a
     # rejected rate-limit event it waited out, a retry that then worked): its errors do not count.
     # Errors count only in the current turn: the lines after the last result (an earlier turn that
-    # recovered from them ended with its own result). Quotes inside JSON strings are escaped, so a
-    # bare "type":"result" is a result event.
-    from="$(grep -n '"type":"result"' "$f" 2>/dev/null | tail -1 | cut -d: -f1)"; from=$(( ${from:-0} + 1 ))
+    # recovered from them ended with its own result). The line number comes from the same parser,
+    # however the JSON is spaced.
+    from="$(jq -rR 'fromjson? // empty | select(.type == "result") | input_line_number' "$f" 2>/dev/null | tail -1)"
+    from=$(( ${from:-0} + 1 ))
     ok=0; [ "$idle" -eq 0 ] || ! jq -e '.subtype == "success" and (.is_error // false) == false' <<<"$res" >/dev/null || ok=1
     # Rate-limit and authentication errors: a rejected rate_limit_event, an assistant message that
     # carries an error, an API retry because of authentication or billing. Each once (keyed by the

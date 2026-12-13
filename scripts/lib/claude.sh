@@ -41,30 +41,40 @@ claude_hold() {
     ( umask 077; printf '%s\n%s\n' "$hp" "${hst:-gone}" > "$1/input.pid.$$" ) && mv -f "$1/input.pid.$$" "$1/input.pid"
 }
 
+# CLAUDE_MESSAGE_MAX: the longest message line claude_send writes (bytes), well under a pipe's
+# 64 KiB, so a run that reads at all takes it whole and a bounded write never stops mid-line.
+CLAUDE_MESSAGE_MAX=49152
+
 # claude_send DIR XDIR TEXT: write TEXT as one user message to the run's FIFO and record it in
-# sent.jsonl. One writer at a time (a lock in DIR): a line longer than the pipe's atomic size must
-# not interleave with another. Dies when the channel is closed or the run is gone.
+# sent.jsonl (mode 600). One writer at a time (a lock in DIR). Returns 2 with the reason on stderr
+# when the run is gone, the channel is closed, the message is too long or the write fails; callers
+# check its status.
 claude_send() {
     local d="$1" x="$2" text="$3" line
-    claude_run_alive "$d" || die "the run is not going (claude.pid): resume it with start-sandbox-claude-brief.sh --resume"
-    claude_channel_open "$d" || die "the run's message channel is closed (input.pid): the run is finishing; resume it afterwards"
-    [ -p "$x/input" ] && [ ! -L "$x/input" ] || die "no FIFO $x/input"
+    claude_run_alive "$d" || { echo "chargehand: the run is not going (claude.pid): resume it with start-sandbox-claude-brief.sh --resume" >&2; return 2; }
+    claude_channel_open "$d" || { echo "chargehand: the run's message channel is closed (input.pid): the run is finishing; resume it afterwards" >&2; return 2; }
+    { [ -p "$x/input" ] && [ ! -L "$x/input" ]; } || { echo "chargehand: no FIFO $x/input" >&2; return 2; }
     line="$(jq -cn --arg t "$text" '{type: "user", message: {role: "user", content: $t}}')"
-    (
-        flock -w 30 9 || die "another message to this run is still being written"
-        # The holder keeps a reader on the FIFO, so opening it to write never blocks; a full pipe
-        # (the run not reading) would, so the write is bounded.
-        timeout 60 bash -c 'printf "%s\n" "$1" > "$2"' _ "$line" "$x/input" \
-            || die "could not write the message to $x/input within 60 s (the run is not reading)"
-        jq -cn --arg t "$text" --arg at "$(date -u +%FT%TZ)" '{at: $at, text: $t}' >> "$d/sent.jsonl"
-    ) 9>"$d/send.lock"
+    [ "${#line}" -le "$CLAUDE_MESSAGE_MAX" ] \
+        || { echo "chargehand: the message is too long (${#line} bytes as JSON, at most $CLAUDE_MESSAGE_MAX): put the details in a file in the brief's branch and point to it" >&2; return 2; }
+    exec 9>"$d/send.lock"
+    flock -w 30 9 || { exec 9>&-; echo "chargehand: another message to this run is still being written" >&2; return 2; }
+    # The holder keeps a reader on the FIFO, so opening it to write never blocks; a full pipe (the
+    # run not reading) would, so the write is bounded.
+    if ! timeout 60 bash -c 'printf "%s\n" "$1" > "$2"' _ "$line" "$x/input"; then
+        exec 9>&-; echo "chargehand: could not write the message to $x/input within 60 s (the run is not reading)" >&2; return 2
+    fi
+    ( umask 077; jq -cn --arg t "$text" --arg at "$(date -u +%FT%TZ)" '{at: $at, text: $t}' >> "$d/sent.jsonl" )
+    exec 9>&-
 }
 
 # claude_stop DIR: close the run's message channel (end the holder); the run reads end-of-input.
 claude_stop() {
-    local pid
+    local pid st
     : > "$1/stopped"
-    claude_channel_open "$1" || return 0
-    read -r pid < "$1/input.pid"
+    { read -r pid; read -r st; } < "$1/input.pid" 2>/dev/null || return 0
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+    # Signalled only while that PID is still the holder (same start time), checked right before.
+    [ "$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$st" ] || return 0
     kill "$pid" 2>/dev/null || true
 }

@@ -175,7 +175,7 @@ st="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20 || true)"
 echo "chargehand: started the sandbox-Claude run of $tag on $impl (PID $pid); stream in $dir/stream.jsonl" >&2
 # The holder keeps the channel open while the run lives; then the launch message, the first line.
 claude_hold "$dir" "$xdir"
-claude_send "$dir" "$xdir" "$msg" || die "could not send the launch message to the run of $tag"
+claude_send "$dir" "$xdir" "$msg" || exit 2
 
 wait_s="${CLAUDE_INIT_WAIT:-60}" t=0
 while :; do
