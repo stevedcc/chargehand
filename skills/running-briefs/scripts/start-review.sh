@@ -9,6 +9,8 @@
 #        [--model provider/model] [--arm <name>] [--allow-paid] [--report <file>]
 #        start-review.sh --refetch --project <name> --tag <tag> --branch <branch> [--arm <name>]
 #        [--extra <text> | --prompt <file>] [--report <file>]
+#        start-review.sh [--refetch] --role brief_review --project <name> --tag <tag> --brief <path>
+#        [--extra <text>] [--prompt <file>] [--model provider/model] [--arm <name>]
 # The reviewer fetches the branch tip into review/<tag>-<sha7> of the agent clone; that ref is
 # printed on stderr ("verify and accept: ...") and written to review-ref.txt in the review folder:
 # `agent-sync.sh fetch`, `verify agent/review/<tag>-<sha7>`, `accept review/<tag>-<sha7>`.
@@ -23,8 +25,11 @@
 # implementer's report: every turn's, read from the brief <tag>'s state (sandbox-Claude: its stream;
 # OpenCode: its sessions). --report <file> gives it instead (a Claude subagent's, which only you
 # have). --allow-paid: the owner said a
-# pay-per-use model may be picked. State goes to the brief folder
-# "<tag>-review[-<arm>]" (sid, launch.txt), so watch.sh and brief-cost.sh work on it.
+# pay-per-use model may be picked. State goes to the brief folder "<tag>-review[-<arm>]" (sid,
+# launch.txt), so watch.sh and brief-cost.sh work on it.
+# --role brief_review reviews a brief before it is implemented: the brief committed on brief/<tag>
+# (no --branch or --base), fetched into brief-review/<tag>-<sha7>, state in
+# "<tag>-brief-review[-<arm>]". Models: models.json's "brief_review" role, else final_review's.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
@@ -50,7 +55,12 @@ while [ $# -gt 0 ]; do
         *) die "unknown argument \"$1\"" ;;
     esac
 done
-if [ -n "$refetch" ]; then
+kind=review refdir=review
+if [ "$role" = brief_review ]; then
+    [ -n "$project" ] && [ -n "$tag" ] && [ -n "$brief" ] || die "a brief review needs --project, --tag and --brief"
+    [ -z "$branch$base$report" ] || die "a brief review takes no --branch, --base or --report: it reviews the brief on brief/$tag"
+    branch="brief/$tag" kind=brief-review refdir=brief-review
+elif [ -n "$refetch" ]; then
     [ -n "$project" ] && [ -n "$tag" ] && [ -n "$branch" ] || die "--refetch needs --project, --tag and --branch"
 else
     [ -n "$project" ] && [ -n "$tag" ] && [ -n "$branch" ] && [ -n "$base" ] \
@@ -63,24 +73,34 @@ if [ -n "$refetch" ]; then
     [ -z "$prompt$extra" ] || rereview=1
     [ -n "$rereview" ] || [ -z "$report" ] || die "--report goes into a re-review: give --extra or --prompt too"
 else
-if [ -z "$prompt" ]; then
+if [ "$role" = brief_review ]; then
+    [ -n "$prompt" ] || prompt="$here/../brief-review.md"
+elif [ -z "$prompt" ]; then
     [ -n "$brief" ] || die "without --prompt the shipped review template is used, and it needs --brief <path of the brief>"
     prompt="$here/../review.md"
 fi
-case "$role" in task_review|final_review) ;; *) die "--role must be task_review or final_review" ;; esac
+case "$role" in task_review|final_review|brief_review) ;; *) die "--role must be task_review, final_review or brief_review" ;; esac
 [ -f "$prompt" ] || die "no prompt file $prompt"
-[ -n "$model" ] || model="$(models_pick "$(models_effective "$project")" "$role" $paid)"
+if [ -z "$model" ]; then
+    eff="$(models_effective "$project")"
+    model="$(models_pick "$(jq -c '.brief_review //= .final_review' <<<"$eff")" "$role" $paid)"
+fi
 fi
 [ -z "$report" ] || [ -f "$report" ] || die "no report file $report"
 
 repo="$(project_get "$project" owner_worktree)"
-dir="$(brief_dir "$project" "$tag-review${arm:+-$arm}")"; mkdir -p "$dir"
+dir="$(brief_dir "$project" "$tag-$kind${arm:+-$arm}")"; mkdir -p "$dir"
 # The tip being pushed names the ref the reviewer fetches it into, so verify and accept can name it.
 sha="$(git -C "$repo" rev-parse --verify "refs/heads/$branch^{commit}")" || die "no branch $branch in $repo"
-ref="review/$tag-${sha:0:7}"
+ref="$refdir/$tag-${sha:0:7}"
+[ "$kind" = review ] || git -C "$repo" cat-file -e "$sha:$brief" 2>/dev/null \
+    || die "no brief $brief committed on $branch in $repo"
+# verify_hint: a code review's ref is what gets verified and accepted; a brief review's is not.
+verify_hint() { [ "$kind" != review ] || echo "chargehand: verify and accept: $ref" >&2; }
 # load_report: sets body to the implementer's report and keeps it beside the messages.
 load_report() {
-    rm -f "$dir/implementer-report.md"; have_report=
+    rm -f "$dir/implementer-report.md"; have_report= body=
+    [ "$kind" = review ] || return 0
     if [ -n "$report" ]; then
         body="$(agent_text < "$report")"
     else
@@ -121,7 +141,9 @@ if [ -n "$refetch" ]; then
     git -C "$repo" push -q agent-upstream "+$branch:refs/heads/$branch"
     if [ -n "$rereview" ]; then
         load_report
-        text="$(<"$here/../re-review-setup.md")"$'\n\n'"$(<"${prompt:-$here/../re-review.md}")"
+        setup=re-review-setup.md again=re-review.md
+        [ "$kind" = review ] || { setup=brief-re-review-setup.md again=brief-re-review.md; }
+        text="$(<"$here/../$setup")"$'\n\n'"$(<"${prompt:-$here/../$again}")"
     else
         text="$(<"$here/../refetch.md")"
     fi
@@ -133,7 +155,7 @@ if [ -n "$refetch" ]; then
         || die "sending the fetch request to review session $sid failed"
     [ -z "$rereview" ] || printf '%s\n' "$ref" > "$dir/reviewed-ref.txt"
     printf '%s\n' "$ref" > "$dir/review-ref.txt"
-    echo "chargehand: verify and accept: $ref" >&2
+    verify_hint
     echo "refetch $sid"
     exit 0
 fi
@@ -146,7 +168,7 @@ fi
 git -C "$repo" push -q agent-upstream "+$branch:refs/heads/$branch"
 # In the project's agent clone (the server's own directory is the first project it mounted).
 clone="$(project_get "$project" agent_clone)"
-req="$(jq -n --arg t "Review $tag${arm:+ ($arm)}" --arg p "${model%%/*}" --arg m "${model#*/}" --arg d "$clone" \
+req="$(jq -n --arg t "${kind^} $tag${arm:+ ($arm)}" --arg p "${model%%/*}" --arg m "${model#*/}" --arg d "$clone" \
         --argjson perms "$(render_permissions "$here/../permissions.json")" \
         '{title: $t, agent: "build", model: {providerID: $p, id: $m}, location: {directory: $d}, permissions: $perms}')"
 printf '%s\n' "$req" > "$dir/session-request.json"
@@ -156,5 +178,5 @@ fill
 printf '%s\n' "$text" > "$dir/launch.txt"
 sid="$(oc_launch "$dir")"
 printf '%s\n' "$ref" > "$dir/review-ref.txt"; printf '%s\n' "$ref" > "$dir/reviewed-ref.txt"
-echo "chargehand: verify and accept: $ref" >&2
+verify_hint
 echo "$model $sid"

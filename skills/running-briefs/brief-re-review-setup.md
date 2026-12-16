@@ -1,0 +1,1 @@
+The brief `{BRIEF}` was revised. In the agent clone you started in, run `git fetch origin "+{BRANCH}:refs/heads/{REF}"`, then `git worktree add ".worktrees/{REF}" "{REF}"` (if it already exists it is the same commit: reuse it and skip the fetch). The changes since the revision you last reviewed are `git diff {OLD}..{NEW}`.

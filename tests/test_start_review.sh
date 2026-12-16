@@ -246,4 +246,57 @@ test_refetch_with_a_prompt_file_sends_it_after_the_setup() {
     assert_contains "the file, filled" "$msg" "Only the delta $old..$new, please."
     assert_not_contains "not the shipped body" "$msg" "Ready to merge"
 }
+# Reviewing a brief before it is implemented (chargehand#43): no code branch, no base.
+brief_setup() {
+    setup_review brief/07a
+    mkdir -p "$HOME/repo/docs"; echo 'brief v1' > "$HOME/repo/docs/07a.md"
+    git -C "$HOME/repo" add docs; git -C "$HOME/repo" commit -q -m brief
+    fixture POST /api/session '{"data": {"id": "ses_r"}}'
+    fixture POST /api/session/ses_r/prompt '{"data": {"id": "m1"}}'
+}
+brief_review() { bash "$SCRIPT" --project demo --tag 07a --role brief_review --brief docs/07a.md "$@"; }
+BD() { echo "$HARNESS_STATE_DIR/demo/briefs/07a-brief-review"; }
+
+test_brief_review_needs_no_branch_or_base() {
+    start_api; brief_setup
+    sha="$(git -C "$HOME/repo" rev-parse --short=7 brief/07a)"
+    out="$(brief_review --extra "Check the sizes." 2>"$TEST_TMP/err")"
+    assert_eq "final_review's model without a brief_review role" "$out" "go/deepseek-v4-pro ses_r"
+    msg="$(cat "$(BD)/launch.txt")"
+    assert_contains "fetches the brief branch" "$msg" "git fetch origin \"+brief/07a:refs/heads/brief-review/07a-$sha\""
+    assert_contains "the brief" "$msg" "docs/07a.md"
+    assert_contains "extra" "$msg" "Check the sizes."
+    assert_contains "verdict" "$msg" "Ready to implement: yes/no"
+    assert_not_contains "no slots left" "$msg" "{"
+    assert_eq "ref recorded" "$(cat "$(BD)/review-ref.txt")" "brief-review/07a-$sha"
+    assert_not_contains "nothing to accept" "$(cat "$TEST_TMP/err")" "verify and accept"
+    assert_eq "brief branch on the mirror" "$(git -C "$TEST_TMP/mirror.git" rev-parse brief/07a)" "$(git -C "$HOME/repo" rev-parse brief/07a)"
+}
+test_brief_review_role_and_second_arm() {
+    start_api; brief_setup
+    write_models "$(jq '.roles.brief_review = ["km/kimi-for-coding"]' <<<"$MODELS")"
+    assert_eq "its own role" "$(brief_review 2>/dev/null)" "km/kimi-for-coding ses_r"
+    assert_eq "arm with a model" "$(brief_review --arm two --model go/x 2>/dev/null)" "go/x ses_r"
+    assert_eq "arm's own folder" "$(cat "$(BD)-two/sid")" "ses_r"
+}
+test_brief_review_refusals() {
+    start_api; brief_setup
+    out="$(bash "$SCRIPT" --project demo --tag 07a --role brief_review 2>&1)"; assert_eq "no --brief" "$?" "2"
+    out="$(bash "$SCRIPT" --project demo --tag 07a --role brief_review --brief docs/none.md 2>&1)"; assert_eq "not committed" "$?" "2"
+    assert_contains "says where" "$out" "brief/07a"
+    out="$(brief_review --base abc 2>&1)"; assert_eq "no --base" "$?" "2"
+}
+test_brief_review_refetch_re_reviews_a_revision() {
+    start_api; brief_setup; brief_review >/dev/null 2>&1
+    old="$(git -C "$HOME/repo" rev-parse --short=7 brief/07a)"
+    echo 'brief v2' > "$HOME/repo/docs/07a.md"; git -C "$HOME/repo" commit -q -am v2
+    new="$(git -C "$HOME/repo" rev-parse --short=7 brief/07a)"
+    bash "$SCRIPT" --refetch --project demo --tag 07a --role brief_review --brief docs/07a.md --extra "I1 reworded." >/dev/null 2>&1
+    assert_eq "ok" "$?" "0"
+    msg="$(last_prompt)"
+    assert_contains "delta" "$msg" "$old..$new"
+    assert_contains "extra" "$msg" "I1 reworded."
+    assert_contains "verdict" "$msg" "Ready to implement: yes/no"
+    assert_not_contains "not a code re-review" "$msg" "Ready to merge"
+}
 run_tests

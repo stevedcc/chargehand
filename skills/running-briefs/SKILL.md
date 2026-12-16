@@ -38,6 +38,14 @@ exists in the agent clone and that the fallback's subscription is live (`models.
 session never got its launch message, the launcher keeps it as `sid.failed-<n>` and writes no
 `sid`: just launch again.
 
+## Reviewing a brief
+Before launch, with the brief committed on `brief/<tag>` (it is pushed to the agents' mirror only):
+`bash scripts/start-review.sh --project <p> --tag <tag> --role brief_review --brief <path>
+[--extra "<what to judge>"]`. State goes to `<tag>-brief-review`; watch that tag. A second reviewer:
+`--arm <name> --model <provider/model>`, then `cross-review.sh` as for code. After revising the
+brief, commit it on `brief/<tag>` and run the same command with `--refetch` and `--extra` to have the
+revision re-reviewed. The model is models.json's `brief_review` role, else `final_review`'s.
+
 ## Claude Code in the sandbox (sandbox-Claude engine)
 For a project whose `roles.implementer` names `claude-sandbox/<model>` (e.g.
 `"implementer": ["claude-sandbox/opus"]`; reviewer roles stay OpenCode models, and `models.sh`
