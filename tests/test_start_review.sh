@@ -61,7 +61,7 @@ test_default_prompt_is_the_shipped_review_template() {
     msg="$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/launch.txt")"
     ref="review/07a-$(git -C "$HOME/repo" rev-parse --short=7 feat/x)"
     assert_contains "fetches into the deterministic review branch" "$msg" "\`git fetch origin \"+feat/x:refs/heads/$ref\"\`"
-    assert_contains "worktree from it" "$msg" "git worktree add \".worktrees/$ref\" \"$ref\""
+    assert_contains "worktree from it" "$msg" "git worktree add --detach \".worktrees/$ref\" \"$ref\""
     assert_contains "reuses a worktree of the same commit" "$msg" "already exists"
     assert_contains "diff from the base" "$msg" "git diff abc123..HEAD"
     assert_contains "the brief" "$msg" "docs/briefs/07a.md"
@@ -298,5 +298,14 @@ test_brief_review_refetch_re_reviews_a_revision() {
     assert_contains "extra" "$msg" "I1 reworded."
     assert_contains "verdict" "$msg" "Ready to implement: yes/no"
     assert_not_contains "not a code re-review" "$msg" "Ready to merge"
+}
+# Two arms of one tip must not share a worktree: one's temporary edits fail the other's tests.
+test_each_arm_has_its_own_worktree() {
+    start_api; setup_review feat/x
+    ref="review/07a-$(git -C "$HOME/repo" rev-parse --short=7 feat/x)"
+    report_launch --arm glm
+    msg="$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review-glm/launch.txt")"
+    assert_contains "arm's own folder, same ref" "$msg" "git worktree add --detach \".worktrees/$ref-glm\" \"$ref\""
+    assert_contains "works there" "$msg" ".worktrees/$ref-glm"
 }
 run_tests

@@ -1,7 +1,7 @@
 You are reviewing the **brief** `{BRIEF}` for {TAG}, before anyone implements it. You do not implement, fix, commit or push anything.
 
 **Setup** (in the agent clone you start in):
-1. `git fetch origin "+{BRANCH}:refs/heads/{REF}"`, then `git worktree add ".worktrees/{REF}" "{REF}"`. If `.worktrees/{REF}` already exists, it is the same commit: reuse it and skip the fetch. Work only there and in /tmp.
+1. `git fetch origin "+{BRANCH}:refs/heads/{REF}"`, then `git worktree add --detach ".worktrees/{REF}{ARM}" "{REF}"` (your own folder: another reviewer of this tip has its own). If `.worktrees/{REF}{ARM}` already exists, it is the same commit: reuse it and skip the fetch. Work only there and in /tmp.
 2. Read AGENTS.md, then the brief `{BRIEF}`, completely.
 
 **What to judge,** against the code in that worktree:

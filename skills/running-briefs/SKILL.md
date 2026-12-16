@@ -138,6 +138,8 @@ For a Claude subagent, save its report to a file and pass `--report <file>`. A `
 it only where it says `{REPORT}`. The script warns when there is none.
 
 ## Two reviewers: cross-examine after the first round
+The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
+one review ref, so their temporary edits cannot disturb each other.
 When two reviewers from different model families review the same tip, run this once both have
 sent their first report, not before (each must review on its own first):
 `bash scripts/cross-review.sh --project <p> --a <tag>-review --b <tag>-review-<arm>` sends each

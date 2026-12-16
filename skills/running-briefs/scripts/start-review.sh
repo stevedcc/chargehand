@@ -21,7 +21,8 @@
 # {OLD}, {NEW}.
 # Without --prompt the shipped template (review.md next to SKILL.md) is used: it needs --brief, the
 # brief's path, and puts --extra (what to judge in particular) in its {EXTRA} slot. A prompt file's
-# {TAG}, {BRANCH}, {BASE}, {BRIEF}, {EXTRA}, {REF} and {REPORT} are filled in. {REPORT} is the
+# {TAG}, {BRANCH}, {BASE}, {BRIEF}, {EXTRA}, {REF}, {ARM} ("-<arm>", for the arm's own
+# worktree) and {REPORT} are filled in. {REPORT} is the
 # implementer's report: every turn's, read from the brief <tag>'s state (sandbox-Claude: its stream;
 # OpenCode: its sessions). --report <file> gives it instead (a Claude subagent's, which only you
 # have). --allow-paid: the owner said a
@@ -122,6 +123,7 @@ fill() {
     text="${text//\{TAG\}/"$tag"}"; text="${text//\{BRANCH\}/"$branch"}"; text="${text//\{BASE\}/"$base"}"
     text="${text//\{BRIEF\}/"$brief"}"; text="${text//\{REF\}/"$ref"}"
     text="${text//\{OLD\}/"$old"}"; text="${text//\{NEW\}/"${sha:0:7}"}"
+    text="${text//\{ARM\}/"${arm:+-$arm}"}"
     text="${text//\{EXTRA\}/"$extra"}"
     if [[ "$text" == *'{REPORT}'* ]]; then text="${text//\{REPORT\}/"$body"}"
     elif [ -n "$have_report" ]; then
