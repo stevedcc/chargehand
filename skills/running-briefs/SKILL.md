@@ -185,7 +185,8 @@ depend on the order the server lists them in.
 | 10 watcher blind | The watcher could not read the brief's messages for 3 polls (the report says why: session not on the server, empty message list, list fetch failing). The brief may be fine; restarting will not help until the cause is fixed. Check the server and `sid` (`start-brief.sh` writes `sid` only after the launch message is accepted), then restart. |
 
 Send prompts with the API (`POST /api/session/<sid>/prompt` `{text}`, via `oc_api` in
-`scripts/lib/api.sh`).
+`scripts/lib/api.sh`). Its third argument is a **file** holding the body, not the JSON text:
+`jq -n --arg t "<message>" '{text: $t}' > body.json; oc_api POST /api/session/<sid>/prompt body.json`.
 
 ## Parallel briefs: integrate early
 While two or more briefs run, run `bash scripts/integrate.sh --project <p>` after each watcher

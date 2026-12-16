@@ -156,4 +156,11 @@ test_tool_calls_as_text_need_a_call_not_a_mention() {
         oc_has_tool_calls_as_text <<<"$t"; assert_eq "a mention: $t" "$?" "1"
     done
 }
+# The body is a file's path; JSON text there used to fail as curl's exit 26, naming nothing.
+test_post_body_that_is_not_a_file_says_so() {
+    start_api; fixture POST /api/session '{"data": {}}'
+    out="$( (oc_api POST /api/session '{"title": "t"}') 2>&1 )"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says why" "$out" "the body is a file path, not JSON text"
+    assert_eq "nothing sent" "$(requests)" ""
+}
 run_tests
