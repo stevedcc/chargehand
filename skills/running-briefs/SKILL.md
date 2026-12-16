@@ -80,7 +80,7 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
   `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
   Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
-  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch`.
+  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`.
 - **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
   `claude-send.sh`): `bash
   scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
@@ -115,8 +115,10 @@ review session fetches the tip into the agent clone as `review/<tag>-<sha7>`; th
 take `agent/review/<tag>-<sha7>`, `accept` takes `review/<tag>-<sha7>`. (An OpenCode implementer's
 branch is `agent/brief/<tag>` / `accept brief/<tag>`.) After the implementer fixes findings, never
 start a second review for the new tip: run `bash scripts/start-review.sh --refetch --project <p>
---tag <tag> --branch brief/<tag>`, which pushes it and has the existing review session only fetch
-it, and use the new ref it prints (the old one is stale).
+--tag <tag> --branch brief/<tag> --extra "<what to check>"` (or `--prompt <file>`), which pushes it,
+sends the existing review session the re-review (the delta `<old>..<new>` since the tip it last
+reviewed, and the implementer's report), and prints the new ref; use that one (the old one is stale).
+Without `--extra` or `--prompt` it only has the session fetch the new tip, for verify.
 
 **Busy limits:** a subscription with `"max_busy_sessions"` in models.json (Z.ai: 1, its 5-hour
 window can't take two heavy sessions) is skipped while that many of its sessions are busy;
@@ -141,7 +143,7 @@ that is empty or holds a tool call written as text (a `<tool_call>` tag followed
 - A finding is dropped only when its own author withdraws it.
 - Severity disputes of one step (Critical/Important, Important/Minor) are ignored.
 - Design disagreements go to the owner, not to another round.
-- In the next round both reviewers check all the fixes: `start-review.sh --refetch` for each only fetches the new tip into the agent clone, so then prompt each session to re-review it (the diff since its last tip and the findings it raised).
+- In the next round both reviewers check all the fixes: `start-review.sh --refetch ... --extra "<the merged list>"` for each arm sends the re-review of the delta since its last tip.
 - A reviewer's report is all its text since its last prompt (tool calls in between are fine). A report split over a "continue" prompt is not: ask the reviewer for the whole report in one message before cross-examining.
 
 ## Watch

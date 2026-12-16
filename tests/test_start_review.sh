@@ -202,4 +202,48 @@ test_a_prompt_file_without_the_slot_warns() {
     report_launch --prompt "$TEST_TMP/prompt.md" --report "$TEST_TMP/report.md"
     assert_contains "warns" "$(cat "$TEST_TMP/err")" "no {REPORT}"
 }
+# --refetch with --extra or --prompt sends the re-review itself (chargehand#7).
+refetch_setup() {   # a launched review of 07a; then one fix commit. Sets old, new (sha7).
+    setup_review feat/x
+    fixture POST /api/session '{"data": {"id": "ses_r"}}'
+    fixture POST /api/session/ses_r/prompt '{"data": {"id": "m1"}}'
+    old="$(git -C "$HOME/repo" rev-parse --short=7 feat/x)"
+    report_launch
+    git -C "$HOME/repo" commit -q --allow-empty -m fix
+    new="$(git -C "$HOME/repo" rev-parse --short=7 feat/x)"
+}
+refetch() { bash "$SCRIPT" --refetch --project demo --tag 07a --branch feat/x "$@" 2>&1; }
+last_prompt() { requests | jq -rs 'map(select(.path == "/api/session/ses_r/prompt")) | last.body | fromjson | .text'; }
+
+test_refetch_with_extra_sends_the_re_review_naming_the_delta() {
+    start_api; refetch_setup
+    echo 'Report: fixed I1.' > "$TEST_TMP/report.md"
+    out="$(refetch --extra "Check I1 {REF} first." --report "$TEST_TMP/report.md")"; assert_eq "ok" "$?" "0"
+    msg="$(last_prompt)"
+    assert_contains "fetches the new tip" "$msg" "git fetch origin \"+feat/x:refs/heads/review/07a-$new\""
+    assert_contains "names the delta" "$msg" "$old..$new"
+    assert_contains "extra, verbatim" "$msg" "Check I1 {REF} first."
+    assert_contains "the new report" "$msg" "Report: fixed I1."
+    assert_contains "asks for a verdict" "$msg" "Ready to merge: yes/no"
+    assert_not_contains "not fetch-only" "$msg" "Review nothing"
+    for ph in OLD NEW BRANCH REPORT BODY; do assert_not_contains "no {$ph} left" "$msg" "{$ph}"; done
+    assert_eq "ref recorded" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/review-ref.txt")" "review/07a-$new"
+}
+test_a_plain_refetch_first_does_not_move_the_reviewed_tip() {
+    start_api; refetch_setup
+    assert_not_contains "a plain refetch warns about no report slot" "$(refetch)" "{REPORT}"
+    refetch --extra "now review" >/dev/null; assert_eq "ok" "$?" "0"
+    assert_contains "delta from the reviewed tip" "$(last_prompt)" "$old..$new"
+    out="$(refetch --extra "again")"; assert_eq "nothing new: refused" "$?" "2"
+    assert_contains "says why" "$out" "nothing new since the reviewed tip"
+}
+test_refetch_with_a_prompt_file_sends_it_after_the_setup() {
+    start_api; refetch_setup
+    printf 'Only the delta {OLD}..{NEW}, please.\n' > "$TEST_TMP/re.md"
+    refetch --prompt "$TEST_TMP/re.md" >/dev/null; assert_eq "ok" "$?" "0"
+    msg="$(last_prompt)"
+    assert_contains "fetch first" "$msg" "git fetch origin \"+feat/x:refs/heads/review/07a-$new\""
+    assert_contains "the file, filled" "$msg" "Only the delta $old..$new, please."
+    assert_not_contains "not the shipped body" "$msg" "Ready to merge"
+}
 run_tests
