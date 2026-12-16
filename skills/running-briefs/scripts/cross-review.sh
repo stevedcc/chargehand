@@ -108,6 +108,7 @@ send() {
     # Written before the POST: if the server takes the prompt but its answer is lost, a rerun finds
     # this marker without $2.sent and stops, instead of sending the prompt twice.
     : > "$d/$2.sending"
+    rm -f "$d/verdict"   # the reply to this prompt ends in lists, not in a verdict line
     local resp rc=0
     resp="$(oc_api POST "/api/session/${sid[$1]}/prompt" "$d/$2-request.json")" || rc=$?
     # 22: the server answered with an error; 7: nothing listened; 2: a config problem before any

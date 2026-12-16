@@ -308,4 +308,12 @@ test_each_arm_has_its_own_worktree() {
     assert_contains "arm's own folder, same ref" "$msg" "git worktree add --detach \".worktrees/$ref-glm\" \"$ref\""
     assert_contains "works there" "$msg" ".worktrees/$ref-glm"
 }
+verdict() { cat "$HARNESS_STATE_DIR/demo/briefs/07a-review/verdict" 2>/dev/null; }
+test_watch_is_told_which_verdict_to_expect() {
+    start_api; refetch_setup
+    assert_eq "shipped template" "$(verdict)" "Ready to merge"
+    refetch >/dev/null; assert_eq "a fetch-only prompt asks for none" "$(verdict)" ""
+    refetch --extra x >/dev/null; assert_eq "the re-review does" "$(verdict)" "Ready to merge"
+    report_launch --prompt "$TEST_TMP/prompt.md"; assert_eq "a prompt without one" "$(verdict)" ""
+}
 run_tests

@@ -8,6 +8,8 @@
 #   7 no new message anywhere in a brief for M minutes            8 the server stopped answering, or the API lock stayed taken 5 polls
 #  10 the brief's messages could not be read for 3 polls (not on the server, empty, or the
 #     message list fails): the watcher is blind, not the brief quiet
+#  11 a review session went idle without the verdict line its prompt asked for (start-review.sh
+#     records it): the report stopped short; ask the session to finish it
 #   9 the brief's own session ended in an error (provider 402/quota/auth ...) or went idle with
 #     an outcome that is not a success, or with a final message holding tool calls written as
 #     text ("<tool_call>"): never verify; show the message
@@ -28,7 +30,7 @@ while [ $# -gt 0 ]; do
         --project) project="$2"; shift 2 ;;
         --max-min) max_min="$2"; shift 2 ;;
         --stall-min) stall_min="$2"; shift 2 ;;
-        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set /{/^set /!p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown argument \"$1\"" ;;
         *) tags+=("$1"); shift ;;
     esac
@@ -239,7 +241,12 @@ while :; do
                         say "$tag BRIEF SESSION ERROR (idle, outcome=$idle): final message holds tool calls written as text; prompt the session to continue with real tool calls"; exit 9
                     fi
                     case "$idle" in
-                        succeeded|success|completed) say "$tag IDLE: outcome=$idle"; exit 0 ;;
+                        succeeded|success|completed)
+                            want="$(cat "${dirs[$tag]}/verdict" 2>/dev/null || true)"
+                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)" >/dev/null; then
+                                say "$tag NO VERDICT (idle, outcome=$idle): the reply has no \"$want: yes/no\" line; ask the session for the rest of its report"; exit 11
+                            fi
+                            say "$tag IDLE: outcome=$idle"; exit 0 ;;
                         *) say "$tag BRIEF SESSION ERROR: idle with outcome=$idle (not a success; read the last messages)"; exit 9 ;;
                     esac
                 fi

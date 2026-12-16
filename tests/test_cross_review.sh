@@ -307,4 +307,9 @@ none'
     assert_contains "after a bold note" "$out" "  B2, also withdrawn."
     assert_contains "fence kept inside" "$out" "  # not a heading"
 }
+test_cross_examination_replies_need_no_verdict_line() {
+    setup_two; echo "Ready to merge" > "$HARNESS_STATE_DIR/demo/briefs/07a-review/verdict"
+    cross >/dev/null 2>&1
+    assert_eq "cleared by the send" "$([ -e "$HARNESS_STATE_DIR/demo/briefs/07a-review/verdict" ] && echo there || echo gone)" "gone"
+}
 run_tests

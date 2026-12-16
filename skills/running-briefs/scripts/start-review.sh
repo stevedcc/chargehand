@@ -120,6 +120,12 @@ load_report() {
 # fill: the slots of $text. {REPORT} last, so nothing inside a value is taken for a placeholder;
 # {EXTRA} just before it for the same reason.
 fill() {
+    # The verdict line this prompt asks for, so watch.sh can tell a reply that stopped short (exit 11).
+    case "$text" in
+        *"Ready to merge"*) echo "Ready to merge" > "$dir/verdict" ;;
+        *"Ready to implement"*) echo "Ready to implement" > "$dir/verdict" ;;
+        *) rm -f "$dir/verdict" ;;
+    esac
     text="${text//\{TAG\}/"$tag"}"; text="${text//\{BRANCH\}/"$branch"}"; text="${text//\{BASE\}/"$base"}"
     text="${text//\{BRIEF\}/"$brief"}"; text="${text//\{REF\}/"$ref"}"
     text="${text//\{OLD\}/"$old"}"; text="${text//\{NEW\}/"${sha:0:7}"}"
