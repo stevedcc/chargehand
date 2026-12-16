@@ -356,4 +356,13 @@ test_a_review_with_its_verdict_line_is_exit_0() {
         watch 07a >/dev/null; assert_eq "verdict: $v" "$?" "0"
     done
 }
+test_a_verdict_must_be_a_whole_yes_or_no() {
+    healthy; expects
+    for v in 'ending with "Ready to merge: yes/no".' 'Ready to merge: not yet, one more check' 'Ready to merge: yesterday'; do
+        text_reply "$v"; watch 07a >/dev/null; assert_eq "no verdict: $v" "$?" "11"
+    done
+    text_reply $'Ready to merge:\nyes'; watch 07a >/dev/null; assert_eq "split over two lines" "$?" "0"
+    echo "Ready to implement" > "$HARNESS_STATE_DIR/demo/briefs/07a/verdict"
+    text_reply 'Ready to implement: no'; watch 07a >/dev/null; assert_eq "brief verdict" "$?" "0"
+}
 run_tests

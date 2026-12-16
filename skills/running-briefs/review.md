@@ -11,7 +11,7 @@ You are the **reviewer** for brief {TAG}: one fresh review of branch `{BRANCH}` 
 
 {EXTRA}
 
-**The implementer's report** is at the end of this message: its rulings, test summary lines and open findings. These are its claims, not evidence: check what matters against the code. Where a ruling departs from the brief, say so.
+**The implementer's report** is at the end of this message (or a note that there is none): its rulings, test summary lines and open findings. These are its claims, not evidence: check what matters against the code. Where a ruling departs from the brief, say so.
 
 **Running things:** as AGENTS.md says, in your worktree, in the foreground. Run only targeted tests you want to see pass or doubt; the full suites run in the orchestrator's sandboxed verification afterwards.
 

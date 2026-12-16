@@ -36,7 +36,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
 for lib in harness api models render report; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
-project= tag= branch= base= role= prompt= model= arm= paid= brief= extra= refetch= report=
+project= tag= branch= base= role= prompt= model= arm= paid= brief= extra= extra_given= refetch= report=
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
         --role) role="$2"; shift 2 ;;
         --prompt) prompt="$2"; shift 2 ;;
         --brief) brief="$2"; shift 2 ;;
-        --extra) extra="$2"; shift 2 ;;
+        --extra) extra="$2" extra_given=1; shift 2 ;;
         --model) model="$2"; shift 2 ;;
         --arm) arm="$2"; shift 2 ;;
         --report) report="$2"; shift 2 ;;
@@ -71,6 +71,7 @@ rereview=
 if [ -n "$refetch" ]; then
     [ -z "$prompt" ] || [ -z "$extra" ] || die "--refetch takes --extra or --prompt, not both"
     [ -z "$prompt" ] || [ -f "$prompt" ] || die "no prompt file $prompt"
+    [ -z "$extra_given" ] || [ -n "$extra" ] || die "--extra is empty: say what to check, or leave it out to only fetch"
     [ -z "$prompt$extra" ] || rereview=1
     [ -n "$rereview" ] || [ -z "$report" ] || die "--report goes into a re-review: give --extra or --prompt too"
 else
@@ -94,7 +95,7 @@ dir="$(brief_dir "$project" "$tag-$kind${arm:+-$arm}")"; mkdir -p "$dir"
 # The tip being pushed names the ref the reviewer fetches it into, so verify and accept can name it.
 sha="$(git -C "$repo" rev-parse --verify "refs/heads/$branch^{commit}")" || die "no branch $branch in $repo"
 ref="$refdir/$tag-${sha:0:7}"
-[ "$kind" = review ] || git -C "$repo" cat-file -e "$sha:$brief" 2>/dev/null \
+[ "$kind" = review ] || [ "$(git -C "$repo" cat-file -t "$sha:$brief" 2>/dev/null)" = blob ] \
     || die "no brief $brief committed on $branch in $repo"
 # verify_hint: a code review's ref is what gets verified and accepted; a brief review's is not.
 verify_hint() { [ "$kind" != review ] || echo "chargehand: verify and accept: $ref" >&2; }
@@ -109,7 +110,8 @@ load_report() {
             || echo "chargehand: warning: part of the implementer's report could not be read from the server" >&2
     fi
     max="${REPORT_MAX:-60000}"
-    [ "${#body}" -le "$max" ] || body="(earlier text cut)"$'\n'"${body: -$max}"
+    # The middle goes: the first turns hold the early rulings, the last ones the current state.
+    [ "${#body}" -le "$max" ] || body="${body:0:max / 3}"$'\n(middle cut)\n'"${body: -$((max * 2 / 3))}"
     if [ -z "${body//[[:space:]]/}" ]; then
         echo "chargehand: warning: no implementer report for $tag (--report <file> gives one)" >&2
         body="No implementer report is available for this review."
@@ -117,14 +119,13 @@ load_report() {
         printf '%s\n' "$body" > "$dir/implementer-report.md"; have_report=1
     fi
 }
-# fill: the slots of $text. {REPORT} last, so nothing inside a value is taken for a placeholder;
-# {EXTRA} just before it for the same reason.
+# fill: the slots of $text, and want: the verdict line it asks for. {REPORT} goes last, so nothing
+# inside the report is taken for a placeholder.
 fill() {
-    # The verdict line this prompt asks for, so watch.sh can tell a reply that stopped short (exit 11).
     case "$text" in
-        *"Ready to merge"*) echo "Ready to merge" > "$dir/verdict" ;;
-        *"Ready to implement"*) echo "Ready to implement" > "$dir/verdict" ;;
-        *) rm -f "$dir/verdict" ;;
+        *"Ready to merge"*) want="Ready to merge" ;;
+        *"Ready to implement"*) want="Ready to implement" ;;
+        *) want= ;;
     esac
     text="${text//\{TAG\}/"$tag"}"; text="${text//\{BRANCH\}/"$branch"}"; text="${text//\{BASE\}/"$base"}"
     text="${text//\{BRIEF\}/"$brief"}"; text="${text//\{REF\}/"$ref"}"
@@ -136,12 +137,21 @@ fill() {
         echo "chargehand: warning: the prompt file has no {REPORT} slot, so the reviewer does not get the implementer's report" >&2
     fi
 }
-old= have_report=
+old= have_report= body= want=
+# record_verdict: for watch.sh (exit 11), once the prompt has gone out.
+record_verdict() { if [ -n "$want" ]; then echo "$want" > "$dir/verdict"; else rm -f "$dir/verdict"; fi; }
 if [ -n "$refetch" ]; then
     [ -s "$dir/sid" ] || die "no review session for $tag in $dir (no sid): start the review first"
     # reviewed-ref.txt is the tip last put up for review; a plain --refetch moves only review-ref.txt.
-    [ -s "$dir/reviewed-ref.txt" ] || [ ! -s "$dir/review-ref.txt" ] || cp "$dir/review-ref.txt" "$dir/reviewed-ref.txt"
+    if [ ! -s "$dir/reviewed-ref.txt" ] && [ -s "$dir/review-ref.txt" ]; then
+        cp "$dir/review-ref.txt" "$dir/reviewed-ref.txt"
+        # A review started before reviewed-ref.txt: an earlier fetch may have moved review-ref.txt.
+        assumed="$(<"$dir/reviewed-ref.txt")"
+        echo "chargehand: warning: assuming the reviewer last reviewed ${assumed##*-} (review-ref.txt); if it was asked about another tip, write that ref to $dir/reviewed-ref.txt" >&2
+    fi
     if [ -n "$rereview" ]; then
+        [ ! -e "$dir/refetch.sending" ] \
+            || die "a re-review was being sent when the last run stopped, so it may have arrived: compare the session's last prompt with $dir/refetch.txt; if it is there, write $(<"$dir/refetch.sending") to reviewed-ref.txt and review-ref.txt; either way delete $dir/refetch.sending, then run again"
         [ -s "$dir/reviewed-ref.txt" ] || die "no reviewed tip recorded in $dir (review-ref.txt): send your own prompt, or start the review again"
         old="$(<"$dir/reviewed-ref.txt")"; old="${old##*-}"
         [ "$old" != "${sha:0:7}" ] || die "nothing new since the reviewed tip $old: $branch has not moved"
@@ -159,8 +169,14 @@ if [ -n "$refetch" ]; then
     printf '%s\n' "$text" > "$dir/refetch.txt"
     jq -n --rawfile t "$dir/refetch.txt" '{text: $t}' > "$dir/refetch-request.json"
     sid="$(<"$dir/sid")"
-    oc_api POST "/api/session/$sid/prompt" "$dir/refetch-request.json" | jq -e '.data.id' >/dev/null \
+    [ -z "$rereview" ] || printf '%s\n' "$ref" > "$dir/refetch.sending"
+    rc=0; resp="$(oc_api POST "/api/session/$sid/prompt" "$dir/refetch-request.json")" || rc=$?
+    # As in cross-review.sh: after these the prompt did not arrive; any other failure may have.
+    case "$rc" in 22|7|2|75) rm -f "$dir/refetch.sending" ;; esac
+    jq -e '.data.id' <<<"$resp" >/dev/null 2>&1 \
         || die "sending the fetch request to review session $sid failed"
+    rm -f "$dir/refetch.sending"
+    record_verdict
     [ -z "$rereview" ] || printf '%s\n' "$ref" > "$dir/reviewed-ref.txt"
     printf '%s\n' "$ref" > "$dir/review-ref.txt"
     verify_hint
@@ -184,7 +200,9 @@ load_report
 text="$(<"$prompt")"
 fill
 printf '%s\n' "$text" > "$dir/launch.txt"
+rm -f "$dir/refetch.sending"   # it belonged to an earlier session
 sid="$(oc_launch "$dir")"
+record_verdict
 printf '%s\n' "$ref" > "$dir/review-ref.txt"; printf '%s\n' "$ref" > "$dir/reviewed-ref.txt"
 verify_hint
 echo "$model $sid"

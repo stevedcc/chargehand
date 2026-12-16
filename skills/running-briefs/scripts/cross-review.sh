@@ -21,7 +21,7 @@
 # --second: the one optional follow-up, only while disagreements remain: each reviewer gets the
 # other's cross.md and answers only the disputes about its own findings (template cross-second.md).
 # Never more than this one extra exchange.
-# A reply holding a tool call written as text is refused and kept as cross.refused.md
+# With --collect, a reply holding a tool call written as text is refused and kept as cross.refused.md
 # (cross2.refused.md). Prompt that session to continue, then --collect --prompt <id of that
 # "continue" message>: that reviewer's reply is taken from there (give it once per such reviewer).
 set -euo pipefail
@@ -114,7 +114,6 @@ send() {
     # Written before the POST: if the server takes the prompt but its answer is lost, a rerun finds
     # this marker without $2.sent and stops, instead of sending the prompt twice.
     : > "$d/$2.sending"
-    rm -f "$d/verdict"   # the reply to this prompt ends in lists, not in a verdict line
     local resp rc=0
     resp="$(oc_api POST "/api/session/${sid[$1]}/prompt" "$d/$2-request.json")" || rc=$?
     # 22: the server answered with an error; 7: nothing listened; 2: a config problem before any
@@ -124,6 +123,7 @@ send() {
     id="$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)"
     [ -n "$id" ] || die "sending the $2 prompt to ${name[$1]} (session ${sid[$1]}) failed"
     printf '%s\n' "$id" > "$d/$2.sent"; rm -f "$d/$2.sending"
+    rm -f "$d/verdict"   # the reply to this prompt ends in lists, not in a verdict line
     echo "sent ${name[$1]} ${sid[$1]} $id"
 }
 
@@ -226,7 +226,11 @@ collect)
         found=
         for x in A B; do
             msgs="$(messages "$x")" || exit 2
-            if jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' <<<"$msgs" >/dev/null; then anchor[$x]="$id" found=1; fi
+            jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' <<<"$msgs" >/dev/null || continue
+            jq -e --arg id "$id" --arg sent "$(<"${dir[$x]}/$stage.sent")" 'def at($i): first(.data[]? | select(.id == $i) | .time.created) // 0;
+                at($id) >= at($sent)' <<<"$msgs" >/dev/null \
+                || die "${name[$x]}: the prompt $id is older than the one this exchange sent ($stage.sent)"
+            anchor[$x]="$id" found=1
         done
         [ -n "$found" ] || die "neither reviewer's session has a prompt $id"
     done

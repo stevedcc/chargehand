@@ -188,14 +188,6 @@ test_no_report_is_said_not_hidden() {
     assert_contains "prompt says so" "$(launched)" "No implementer report is available"
     assert_contains "warns" "$(cat "$TEST_TMP/err")" "no implementer report"
 }
-test_a_long_report_keeps_its_end() {
-    start_api; setup_review feat/x
-    { echo START; head -c 70000 /dev/zero | tr '\0' x; echo; echo END; } > "$TEST_TMP/report.md"
-    report_launch --report "$TEST_TMP/report.md"
-    assert_contains "the end" "$(launched)" "END"
-    assert_not_contains "the start is cut" "$(launched)" "START"
-    assert_contains "says it was cut" "$(launched)" "earlier text cut"
-}
 test_a_prompt_file_without_the_slot_warns() {
     start_api; setup_review feat/x
     echo 'r' > "$TEST_TMP/report.md"
@@ -321,5 +313,51 @@ test_every_review_template_says_not_to_type_the_tool_call_tag() {
     for f in review re-review brief-review brief-re-review cross-review cross-second; do
         assert_contains "$f.md" "$(cat "$HARNESS_ROOT/skills/running-briefs/$f.md")" "write TC-TAG"
     done
+}
+test_a_brief_review_expects_its_own_verdict() {
+    start_api; brief_setup; brief_review >/dev/null 2>&1
+    assert_eq "verdict file" "$(cat "$(BD)/verdict")" "Ready to implement"
+}
+test_a_directory_is_not_a_brief() {
+    start_api; brief_setup
+    out="$(bash "$SCRIPT" --project demo --tag 07a --role brief_review --brief docs 2>&1)"; assert_eq "refused" "$?" "2"
+}
+# A review folder from before reviewed-ref.txt: the assumed tip is said, never silent.
+test_an_older_review_folder_says_which_tip_it_assumes() {
+    start_api; refetch_setup; rm "$HARNESS_STATE_DIR/demo/briefs/07a-review/reviewed-ref.txt"
+    out="$(refetch --extra x)"; assert_eq "ok" "$?" "0"
+    assert_contains "names the assumed tip" "$out" "assuming the reviewer last reviewed $old"
+    assert_contains "delta from it" "$(last_prompt)" "$old..$new"
+}
+test_an_empty_extra_is_refused() {
+    start_api; refetch_setup
+    out="$(refetch --extra "")"; assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "--extra is empty"
+}
+# A prompt the server may have taken is not sent twice.
+test_a_re_review_that_may_have_gone_out_is_not_sent_again() {
+    start_api; refetch_setup
+    fixture POST /api/session/ses_r/prompt '{"data": {}}'
+    refetch --extra x >/dev/null; assert_eq "failed send" "$?" "2"
+    assert_eq "verdict kept as it was" "$(verdict)" "Ready to merge"
+    n="$(requests | grep -c ses_r/prompt)"
+    out="$(refetch --extra x)"; assert_eq "stops" "$?" "2"
+    assert_contains "says how to check" "$out" "refetch.sending"
+    assert_eq "nothing sent" "$(requests | grep -c ses_r/prompt)" "$n"
+}
+test_a_re_review_the_server_refused_can_be_sent_again() {
+    start_api; refetch_setup
+    rm "$API_DIR/fixtures/POST/api/session/ses_r/prompt.json"
+    refetch --extra x >/dev/null
+    fixture POST /api/session/ses_r/prompt '{"data": {"id": "m3"}}'
+    refetch --extra x >/dev/null; assert_eq "sent" "$?" "0"
+}
+test_a_long_report_keeps_its_first_rulings_too() {
+    start_api; setup_review feat/x
+    { echo START; head -c 70000 /dev/zero | tr '\0' x; echo; echo END; } > "$TEST_TMP/report.md"
+    report_launch --report "$TEST_TMP/report.md"
+    assert_contains "the start" "$(launched)" "START"
+    assert_contains "the end" "$(launched)" "END"
+    assert_contains "says it was cut" "$(launched)" "middle cut"
+    assert_eq "bounded" "$(( $(launched | wc -c) < 66000 ))" "1"
 }
 run_tests

@@ -15,7 +15,7 @@ implementer_report() {
             jq -rR 'fromjson? // empty | select(.type == "result" and .subtype == "success" and (.is_error // false) == false)
                     | .result // empty | tostring | select(test("\\S")) | . + "\n"' "$f"
         done < <(ls -1v "$d"/stream.jsonl.prev* 2>/dev/null; echo "$d/stream.jsonl") | agent_text
-        return 0
+        return
     fi
     while IFS= read -r f; do
         [ -s "$f" ] || continue

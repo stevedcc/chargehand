@@ -243,7 +243,7 @@ while :; do
                     case "$idle" in
                         succeeded|success|completed)
                             want="$(cat "${dirs[$tag]}/verdict" 2>/dev/null || true)"
-                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)" >/dev/null; then
+                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | tr '\n' ' ' | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)([^[:alnum:]/]|$)" >/dev/null; then
                                 say "$tag NO VERDICT (idle, outcome=$idle): the reply has no \"$want: yes/no\" line; ask the session for the rest of its report"; exit 11
                             fi
                             say "$tag IDLE: outcome=$idle"; exit 0 ;;

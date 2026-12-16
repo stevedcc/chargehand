@@ -17,7 +17,7 @@ oc_api() {
     [[ "$user" != *[$'\n\r']* ]] || die "config.json: server_user contains a line break"
     local args=(-sS -f --max-time 30 -X "$method" -H 'Content-Type: application/json')
     if [ -n "$body" ]; then
-        [ -r "$body" ] || { echo "chargehand: oc_api: no file \"${body:0:80}\": the body is a file path, not JSON text" >&2; return 2; }
+        [ -r "$body" ] && [ ! -d "$body" ] || { echo "chargehand: oc_api: no readable file \"${body:0:80}\": the body is a file path, not JSON text" >&2; return 2; }
         args+=(--data-binary "@$body")
     fi
     kind="$(server_password_form)" || exit 2

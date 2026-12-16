@@ -333,4 +333,10 @@ test_collect_recovers_from_a_continuation() {
     out="$(cross --collect --prompt msg_nope 2>&1)"; assert_eq "unknown id refused" "$?" "2"
     assert_contains "names it" "$out" "msg_nope"
 }
+test_collect_prompt_must_be_newer_than_the_sent_one() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_a "$CROSS_A"; cross_reply ses_b "$CROSS_B"
+    out="$(cross --collect --prompt u1 2>&1)"; assert_eq "older prompt refused" "$?" "2"
+    assert_contains "says why" "$out" "older than"
+}
 run_tests
