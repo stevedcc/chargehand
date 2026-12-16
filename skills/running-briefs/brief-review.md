@@ -14,4 +14,6 @@ You are reviewing the **brief** `{BRIEF}` for {TAG}, before anyone implements it
 
 **Grading:** Critical (implementing it as written gives wrong behaviour, a security problem or data loss), Important (likely to be implemented wrongly, or a test that would not catch it), Minor (anything else). Each finding: an ID (C1, I1, M1), where in the brief, what, why, and what would fix it.
 
+Never type the literal tool-call tag (tool_call in angle brackets), not even to quote it: your turn is cut off there. If you must name it, write TC-TAG.
+
 **Final message** (your report, not a file): the findings and "Ready to implement: yes/no".

@@ -316,4 +316,10 @@ test_watch_is_told_which_verdict_to_expect() {
     refetch --extra x >/dev/null; assert_eq "the re-review does" "$(verdict)" "Ready to merge"
     report_launch --prompt "$TEST_TMP/prompt.md"; assert_eq "a prompt without one" "$(verdict)" ""
 }
+# MiMo's turn is cut where its own text holds the literal tool-call tag (chargehand#38).
+test_every_review_template_says_not_to_type_the_tool_call_tag() {
+    for f in review re-review brief-review brief-re-review cross-review cross-second; do
+        assert_contains "$f.md" "$(cat "$HARNESS_ROOT/skills/running-briefs/$f.md")" "write TC-TAG"
+    done
+}
 run_tests
