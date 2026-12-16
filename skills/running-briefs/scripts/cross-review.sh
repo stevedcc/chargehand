@@ -2,7 +2,7 @@
 # Two reviewers (different model families) reviewed the same tip: have each cross-examine the
 # other's report in its own, existing review session (its context is cached, so this is cheap).
 # Usage: cross-review.sh --project <name> --a <review> --b <review> [--tip <sha or ref>]
-#        cross-review.sh --project <name> --a <review> --b <review> --collect
+#        cross-review.sh --project <name> --a <review> --b <review> --collect [--prompt <id>]...
 #        cross-review.sh --project <name> --a <review> --b <review> --second [--tip <sha or ref>]
 # <review> is a review's state folder, or its name under the project's briefs (e.g. 07a-review,
 # 07a-review-kimi), as start-review.sh writes it (sid, review-ref.txt).
@@ -21,12 +21,15 @@
 # --second: the one optional follow-up, only while disagreements remain: each reviewer gets the
 # other's cross.md and answers only the disputes about its own findings (template cross-second.md).
 # Never more than this one extra exchange.
+# A reply holding a tool call written as text is refused and kept as cross.refused.md
+# (cross2.refused.md). Prompt that session to continue, then --collect --prompt <id of that
+# "continue" message>: that reviewer's reply is taken from there (give it once per such reviewer).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
 for lib in harness api; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
-project= a= b= tip= mode=send
+project= a= b= tip= mode=send prompts=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
@@ -35,11 +38,13 @@ while [ $# -gt 0 ]; do
         --tip) tip="$2"; shift 2 ;;
         --collect) mode=collect; shift ;;
         --second) mode=second; shift ;;
-        -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --prompt) prompts+=("$2"); shift 2 ;;
+        -h|--help) sed -n '2,/^set /{/^set /!p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
 [ -n "$project" ] && [ -n "$a" ] && [ -n "$b" ] || die "--project, --a and --b are required"
+[ "${#prompts[@]}" -eq 0 ] || [ "$mode" = collect ] || die "--prompt goes with --collect"
 
 # review_dir NAME-OR-DIR: the review's state folder; it must hold a sid.
 review_dir() {
@@ -77,7 +82,7 @@ delivered() {
 
 # reply X [ANCHOR]: reviewer X's reply, checked; dies with the reason. Without ANCHOR the reply to
 # its last prompt; with ANCHOR (a user-message id) the reply to that prompt: the messages after it
-# and before the next user message.
+# and before the next user message. With STAGE, a refused text is kept as STAGE.refused.md.
 reply() {
     local msgs text
     msgs="$(messages "$1")" || exit 2
@@ -94,7 +99,8 @@ reply() {
     text="$(oc_reply_text <<<"$msgs")"
     [ -n "${text//[[:space:]]/}" ] || die "${name[$1]} (session ${sid[$1]}): its reply since its last prompt has no text, so there is no report to use"
     if oc_has_tool_calls_as_text <<<"$text"; then
-        die "${name[$1]} (session ${sid[$1]}): its reply holds tool calls written as text (<tool_call>), so it never finished; prompt it to continue with real tool calls"
+        [ -z "${3:-}" ] || printf '%s\n' "$text" > "${dir[$1]}/$3.refused.md"
+        die "${name[$1]} (session ${sid[$1]}): its reply holds tool calls written as text (<tool_call>), so it never finished; prompt it to continue with real tool calls${3:+, then --collect --prompt <id of that message> (the refused text is in ${dir[$1]}/$3.refused.md)}"
     fi
     printf '%s\n' "$text"
 }
@@ -143,7 +149,7 @@ for x in A B; do
     # sha are the same tip); only that suffix is sanitised into the folder name.
     if [ -n "$old" ] && [ "${old##*-}" != "${tip##*-}" ]; then
         sfx="${old##*-}"; sfx="${sfx//[^A-Za-z0-9._-]/_}"; r="$d/round-$sfx"; mkdir -p "$r"
-        for f in report.md cross.txt cross-request.json cross.sent cross.sending cross.md cross2.txt cross2-request.json cross2.sent cross2.sending cross2.md cross.tip; do
+        for f in report.md cross.txt cross-request.json cross.sent cross.sending cross.md cross.refused.md cross2.refused.md cross2.txt cross2-request.json cross2.sent cross2.sending cross2.md cross.tip; do
             if [ -e "$d/$f" ]; then mv "$d/$f" "$r/$f"; fi
         done
         echo "chargehand: ${name[$x]}: the exchange about $old moved to $r" >&2
@@ -214,7 +220,17 @@ collect)
     if [ -e "$da/cross2.sent" ] && [ -e "$db/cross2.sent" ]; then stage=cross2
     elif [ -e "$da/cross.sent" ] && [ -e "$db/cross.sent" ]; then stage=cross
     else die "nothing to collect: the cross-examination was not sent to both (no cross.sent in both folders)"; fi
-    rep_a="$(reply A "$(<"$da/$stage.sent")")"; rep_b="$(reply B "$(<"$db/$stage.sent")")"
+    # --prompt <id> replaces the anchor of the reviewer whose session holds that message.
+    declare -A anchor=([A]="$(<"$da/$stage.sent")" [B]="$(<"$db/$stage.sent")")
+    for id in "${prompts[@]}"; do
+        found=
+        for x in A B; do
+            msgs="$(messages "$x")" || exit 2
+            if jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' <<<"$msgs" >/dev/null; then anchor[$x]="$id" found=1; fi
+        done
+        [ -n "$found" ] || die "neither reviewer's session has a prompt $id"
+    done
+    rep_a="$(reply A "${anchor[A]}" "$stage")"; rep_b="$(reply B "${anchor[B]}" "$stage")"
     printf '%s\n' "$rep_a" > "$da/$stage.md"; printf '%s\n' "$rep_b" > "$db/$stage.md"
     for x in A B; do
         echo "== ${name[$x]} (${dir[$x]}/$stage.md)"

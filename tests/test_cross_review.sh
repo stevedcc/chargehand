@@ -312,4 +312,25 @@ test_cross_examination_replies_need_no_verdict_line() {
     cross >/dev/null 2>&1
     assert_eq "cleared by the send" "$([ -e "$HARNESS_STATE_DIR/demo/briefs/07a-review/verdict" ] && echo there || echo gone)" "gone"
 }
+# A cross reply cut off as a text tool call: keep it, and collect from the "continue" prompt (#38).
+test_collect_recovers_from_a_continuation() {
+    setup_two; cross >/dev/null 2>&1
+    cross_reply ses_b "$CROSS_B"
+    fixture GET /api/session/ses_a/message "$(jq -nc --arg ok "$CROSS_A" '{data: [
+        {type: "user", id: "msg_pa", time: {created: 10}},
+        {type: "assistant", time: {created: 20}, content: [{type: "text", text: "Checking. <tool_call>{\"name\": \"bash\"}"}]},
+        {type: "idle", outcome: "succeeded", time: {created: 30}},
+        {type: "user", id: "msg_cont", time: {created: 40}},
+        {type: "assistant", time: {created: 50}, content: [{type: "text", text: $ok}]},
+        {type: "idle", outcome: "succeeded", time: {created: 60}}]}')"
+    d="$HARNESS_STATE_DIR/demo/briefs/07a-review"
+    out="$(cross --collect 2>&1)"; assert_eq "refused" "$?" "2"
+    assert_contains "keeps the refused text" "$(cat "$d/cross.refused.md")" "Checking."
+    assert_contains "says how to recover" "$out" "--collect --prompt <id"
+    out="$(cross --collect --prompt msg_cont 2>&1)"; assert_eq "collected" "$?" "0"
+    assert_eq "from the continuation" "$(cat "$d/cross.md")" "$CROSS_A"
+    assert_eq "the other from its own prompt" "$(cat "$d-kimi/cross.md")" "$CROSS_B"
+    out="$(cross --collect --prompt msg_nope 2>&1)"; assert_eq "unknown id refused" "$?" "2"
+    assert_contains "names it" "$out" "msg_nope"
+}
 run_tests

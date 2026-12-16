@@ -147,7 +147,8 @@ review session the other's report (template `cross-review.md`) in its existing, 
 Watch both tags; when both are idle, `cross-review.sh ... --collect` saves each reply as
 `cross.md` and prints each reviewer's withdrawn findings and remaining disagreements. Only if
 disputes remain, `--second` once (each answers only the disputes about its own findings, keep or
-withdraw with evidence), then `--collect` again; there is no third exchange. It refuses a report
+withdraw with evidence), then `--collect` again; there is no third exchange. A cross reply cut off as a text tool call is kept as
+`cross.refused.md`: prompt that session to continue, then `--collect --prompt <id of that message>`. It refuses a report
 that is empty or holds a tool call written as text (a `<tool_call>` tag followed by `{` or `</tool_call>`; a report that only quotes the tag is fine). A rerun also finishes a partial send of `--second`; `--collect` refuses while the follow-up has reached only one reviewer. A rerun after the review moved to a new tip starts a new exchange (the old one moves to `round-<sha7>/`). If a send was cut off after the server may have taken it, the rerun stops and says how to check (`<stage>.sending`). Fold the result into one list for the implementer:
 - Fix every finding both agree on, and every finding one raised that the other did not dispute.
 - A finding is dropped only when its own author withdraws it.
