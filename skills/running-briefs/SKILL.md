@@ -122,6 +122,11 @@ it, and use the new ref it prints (the old one is stale).
 window can't take two heavy sessions) is skipped while that many of its sessions are busy;
 start-brief.sh and start-review.sh take the role's next model and say so.
 
+**The implementer's report** goes into the shipped review prompt by itself: every turn's, from the
+brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the review the brief's tag.
+For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
+it only where it says `{REPORT}`. The script warns when there is none.
+
 ## Two reviewers: cross-examine after the first round
 When two reviewers from different model families review the same tip, run this once both have
 sent their first report, not before (each must review on its own first):

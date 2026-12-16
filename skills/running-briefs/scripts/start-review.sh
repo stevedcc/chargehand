@@ -6,7 +6,7 @@
 # subscription is under its "max_busy_sessions" (models_pick), unless --model names one.
 # Usage: start-review.sh --project <name> --tag <tag> --branch <branch> --base <sha>
 #        --role task_review|final_review (--brief <path> | --prompt <file>) [--extra <text>]
-#        [--model provider/model] [--arm <name>] [--allow-paid]
+#        [--model provider/model] [--arm <name>] [--allow-paid] [--report <file>]
 #        start-review.sh --refetch --project <name> --tag <tag> --branch <branch> [--arm <name>]
 # The reviewer fetches the branch tip into review/<tag>-<sha7> of the agent clone; that ref is
 # printed on stderr ("verify and accept: ...") and written to review-ref.txt in the review folder:
@@ -15,15 +15,18 @@
 # session only to fetch the new tip (review nothing); prints and records the new ref.
 # Without --prompt the shipped template (review.md next to SKILL.md) is used: it needs --brief, the
 # brief's path, and puts --extra (what to judge in particular) in its {EXTRA} slot. A prompt file's
-# {TAG}, {BRANCH}, {BASE}, {BRIEF}, {EXTRA} and {REF} are filled in. --allow-paid: the owner said a
+# {TAG}, {BRANCH}, {BASE}, {BRIEF}, {EXTRA}, {REF} and {REPORT} are filled in. {REPORT} is the
+# implementer's report: every turn's, read from the brief <tag>'s state (sandbox-Claude: its stream;
+# OpenCode: its sessions). --report <file> gives it instead (a Claude subagent's, which only you
+# have). --allow-paid: the owner said a
 # pay-per-use model may be picked. State goes to the brief folder
 # "<tag>-review[-<arm>]" (sid, launch.txt), so watch.sh and brief-cost.sh work on it.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
-for lib in harness api models render; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
+for lib in harness api models render report; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
-project= tag= branch= base= role= prompt= model= arm= paid= brief= extra= refetch=
+project= tag= branch= base= role= prompt= model= arm= paid= brief= extra= refetch= report=
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
@@ -36,9 +39,10 @@ while [ $# -gt 0 ]; do
         --extra) extra="$2"; shift 2 ;;
         --model) model="$2"; shift 2 ;;
         --arm) arm="$2"; shift 2 ;;
+        --report) report="$2"; shift 2 ;;
         --allow-paid) paid=--allow-paid; shift ;;
         --refetch) refetch=1; shift ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set /{/^set /!p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -55,11 +59,12 @@ if [ -z "$prompt" ]; then
 fi
 case "$role" in task_review|final_review) ;; *) die "--role must be task_review or final_review" ;; esac
 [ -f "$prompt" ] || die "no prompt file $prompt"
+[ -z "$report" ] || [ -f "$report" ] || die "no report file $report"
 [ -n "$model" ] || model="$(models_pick "$(models_effective "$project")" "$role" $paid)"
 fi
 
 repo="$(project_get "$project" owner_worktree)"
-dir="$(brief_dir "$project" "$tag-review${arm:+-$arm}")"; mkdir -p "$dir"
+dir="$(brief_dir "$project" "$tag-review${arm:+-$arm}")"; mkdir -p "$dir"; rm -f "$dir/implementer-report.md"
 # The tip being pushed names the ref the reviewer fetches it into, so verify and accept can name it.
 sha="$(git -C "$repo" rev-parse --verify "refs/heads/$branch^{commit}")" || die "no branch $branch in $repo"
 ref="review/$tag-${sha:0:7}"
@@ -85,6 +90,21 @@ if [ -s "$dir/sid" ]; then
     n=1; while [ -e "$dir/sid.prev$n" ]; do n=$((n + 1)); done; mv "$dir/sid" "$dir/sid.prev$n"
 fi
 git -C "$repo" push -q agent-upstream "+$branch:refs/heads/$branch"
+# The implementer's report, kept beside the launch message.
+if [ -n "$report" ]; then
+    body="$(agent_text < "$report")"
+else
+    body="$(implementer_report "$(brief_dir "$project" "$tag")")" \
+        || echo "chargehand: warning: part of the implementer's report could not be read from the server" >&2
+fi
+max="${REPORT_MAX:-60000}"
+[ "${#body}" -le "$max" ] || body="(earlier text cut)"$'\n'"${body: -$max}"
+if [ -z "${body//[[:space:]]/}" ]; then
+    echo "chargehand: warning: no implementer report for $tag (--report <file> gives one)" >&2
+    body="No implementer report is available for this review."
+else
+    printf '%s\n' "$body" > "$dir/implementer-report.md"
+fi
 # In the project's agent clone (the server's own directory is the first project it mounted).
 clone="$(project_get "$project" agent_clone)"
 req="$(jq -n --arg t "Review $tag${arm:+ ($arm)}" --arg p "${model%%/*}" --arg m "${model#*/}" --arg d "$clone" \
@@ -94,6 +114,11 @@ printf '%s\n' "$req" > "$dir/session-request.json"
 text="$(<"$prompt")"
 text="${text//\{TAG\}/"$tag"}"; text="${text//\{BRANCH\}/"$branch"}"; text="${text//\{BASE\}/"$base"}"
 text="${text//\{BRIEF\}/"$brief"}"; text="${text//\{EXTRA\}/"$extra"}"; text="${text//\{REF\}/"$ref"}"
+# Last, so nothing inside the report is taken for a placeholder.
+if [[ "$text" == *'{REPORT}'* ]]; then text="${text//\{REPORT\}/"$body"}"
+elif [ -e "$dir/implementer-report.md" ]; then
+    echo "chargehand: warning: the prompt file has no {REPORT} slot, so the reviewer does not get the implementer's report" >&2
+fi
 printf '%s\n' "$text" > "$dir/launch.txt"
 sid="$(oc_launch "$dir")"
 printf '%s\n' "$ref" > "$dir/review-ref.txt"
