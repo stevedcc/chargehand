@@ -36,7 +36,7 @@ render_rules() {
 # again, so an unpinned entry froze the agents on whatever was current at setup (6.4.2 while the
 # orchestrator ran 7.0.2, issue #31). Renovate moves this tag (renovate.json).
 # renovate: datasource=github-tags depName=obra/superpowers
-SUPERPOWERS_VERSION="v7.0.2"
+SUPERPOWERS_VERSION="v7.1.0"
 render_opencode_config() {
     local existing='{}' agents="$HARNESS_ROOT/implementer/agents"
     [ -f "$1" ] && existing="$(<"$1")"
