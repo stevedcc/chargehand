@@ -28,6 +28,10 @@ parent misses a dead subagent.
    so a project set up (or set up again) later is not mounted as installed. Restart the server
    (Ctrl-C in its terminal, then `start-server.sh`), then launch again.
 
+## Read a review
+`bash scripts/read-review.sh --project <p> <tag>` prints a review session's report (the whole reply
+since its last prompt; exit 3 while it is still working, 4 when the turn failed, 5 when the reply is too long to fetch whole). Don't hand-write `jq` over the messages.
+
 ## Resume a dead brief
 A parent session whose provider refuses it (402, quota, authentication) cannot be moved to another
 model: its model is pinned, and a "continue" prompt fails the same way. The way on is a new

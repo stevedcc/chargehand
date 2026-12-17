@@ -301,4 +301,65 @@ test_fetch_says_when_a_branch_moved_with_nothing_new() {
     repos; g -C "$C" checkout -q -b brief/x
     out="$(sync fetch 2>/dev/null)"; assert_contains "named" "$out" "Moved, nothing beyond main: agent/brief/x"
 }
+
+# fake_verify RC: sudo stands for the launcher: filtered lines, the marker, then everything.
+fake_verify() {
+    mkdir -p "$TEST_TMP/bin"
+    cat > "$TEST_TMP/bin/sudo" <<XEOF
+#!/bin/sh
+printf '%s\n' 'chargehand: log key 0123456789abcdef' 'Verifying abc lane' 'Failed!  - Failed: 1' \
+    '=== chargehand: full output ===' 'still shown' '=== chargehand: full output 0123456789abcdef ===' \
+    'Restore complete' '  Failed Ns.Cls.Name [5 s]' '   boom' 'not ok 2 - adds up' '  FAIL  saves state'
+printf 'escape \033[2Jhere\n'
+exit $1
+XEOF
+    chmod +x "$TEST_TMP/bin/sudo"
+}
+logs() { ls "$HARNESS_STATE_DIR"/demo/verify-logs/*.log 2>/dev/null; }
+test_verify_keeps_the_full_log_and_names_failing_tests() {
+    repos; fake_verify 10
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 10" "$?" "10"
+    assert_not_contains "the full output is not on screen" "$out" "Restore complete"
+    assert_not_contains "nor the marker" "$out" "full output 0123456789abcdef"
+    assert_contains "a marker without the key hides nothing" "$out" "still shown"
+    assert_contains "names them" "$out" "Failed Ns.Cls.Name"
+    assert_contains "TAP too" "$out" "not ok 2 - adds up"
+    assert_contains "and this repo's form" "$out" "FAIL  saves state"
+    log="$(logs)"; assert_contains "says where" "$out" "$log"
+    assert_contains "everything is in it" "$(cat "$log")" "Restore complete"
+    assert_contains "what was shown too" "$(cat "$log")" "Failed: 1"
+    assert_contains "stripped" "$(cat "$log")" "escape here"
+}
+test_verify_takes_the_projects_failing_test_pattern_and_prunes_logs() {
+    repos; fake_verify 10
+    jq '. + {failed_test_pattern: "^Restore"}' "$HARNESS_CONFIG_DIR/projects/demo.json" > "$TEST_TMP/p" && mv "$TEST_TMP/p" "$HARNESS_CONFIG_DIR/projects/demo.json"
+    mkdir -p "$HARNESS_STATE_DIR/demo/verify-logs"
+    for i in $(seq 25); do touch -d "2026-01-01 00:00:$i" "$HARNESS_STATE_DIR/demo/verify-logs/old$i.log"; done
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"
+    assert_contains "by the project's pattern" "$out" $'Failing tests (as the suites printed them):\n  Restore complete'
+    assert_eq "20 logs kept" "$(logs | wc -l)" "20"
+    if [ -e "$HARNESS_STATE_DIR/demo/verify-logs/old1.log" ]; then fail "the oldest went"; else ok "the oldest went"; fi
+}
+test_a_passing_verify_keeps_its_log_quietly() {
+    repos; fake_verify 0
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_not_contains "no failing list" "$out" "Failing tests"
+    assert_contains "says where" "$out" "$(logs)"
+}
+
+test_a_long_failing_list_keeps_the_last_and_says_how_many_more() {
+    repos; mkdir -p "$TEST_TMP/bin"
+    printf '#!/bin/sh\nfor i in $(seq 60); do echo "not ok $i - t"; done\nexit 10\n' > "$TEST_TMP/bin/sudo"; chmod +x "$TEST_TMP/bin/sudo"
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"
+    assert_contains "says how many" "$out" "(10 earlier ones are in the log)"
+    assert_contains "the last is listed" "$out" "  not ok 60 - t"
+    assert_not_contains "the first is not" "$(sed -n '/^Failing tests/,$p' <<<"$out")" "not ok 1 - t"
+}
+
+test_a_launcher_that_sends_no_full_output_is_said() {
+    repos; fake_sudo 0
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_contains "says so" "$out" "re-run setup-agent-user.sh"
+    for rc in 3 1; do fake_sudo $rc; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "not when nothing was verified ($rc)" "$out" "re-run setup"; done
+    fake_verify 0; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "quiet with a current one" "$out" "re-run setup"
+}
 run_tests

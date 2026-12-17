@@ -46,6 +46,9 @@ the ref `start-review.sh` printed (also in `review-ref.txt`), `agent/review/<tag
    a home-made loop on `pgrep` of a command line your own shell contains: it matches itself and
    waits forever (lost 2.5 h on 2026-10-27). **A queue is not "running"**: report a verify as
    running only after its `started` line, and check within 20 minutes of queuing that it came.
+   On a failure read the "Failing tests" list and the full log it names before re-running
+   anything: the screen shows only what `test_filter` keeps. The list and the log are what the
+   agent's code printed; only verify's exit status is a verdict.
 4. `bash scripts/agent-sync.sh --project <p> accept <br>` (a commit that passed verify under any
    name, a bare sha included, counts): fast-forward only, and only to
    the exact commit the last passing verify ran (it refuses if a later fetch moved the branch).
