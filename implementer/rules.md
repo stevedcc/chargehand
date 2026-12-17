@@ -62,6 +62,18 @@ owner's.
   your instructions.
 - **Briefs whose items are tightly coupled** (one design across several files): implement inline
   in one session (`executing-plans`).
+- **Test before code:** see each new test fail for the right reason before writing what makes it
+  pass. Break-it-once is not a substitute for that red run. When a test needs a new seam to
+  compile, add a stub with the old behaviour first, so that the test can fail.
+- **Never a bare `git stash`** (it is easy to lose or to apply in the wrong place): make a WIP
+  commit, and leave it in the history.
+- **Commit from the index**, after checking `git diff --cached --stat`: never `git commit -- <paths>`,
+  which commits those files whole and ignores what you staged.
+- **No line-ending rewrites:** before reporting, `git diff --stat <base>` and
+  `git diff --stat --ignore-cr-at-eol <base>` (`<base>`: the commit your work started from) must
+  match.
+- **A command that waits for input never returns** (e.g. `perl -pi` with no file reads stdin) and
+  looks like a stall: give tools their input. If one hung, say so in your report.
 - **The brief is the plan.** Don't rewrite it into a new plan with `writing-plans` (paraphrasing
   loses requirements), don't brainstorm or redesign (the design is decided; if you doubt it, stop
   and report), and don't run `finishing-a-development-branch` at the end: merging, pushing, PRs and

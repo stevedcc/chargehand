@@ -35,8 +35,8 @@ apply instead**.
 ## Git
 
 - Commit on the worktree's branch only; **never push**, never change remotes.
-- **One commit per brief item**, message saying what was done and what was left undone, with an
-  explicit path list (`git commit -F <msg> -- <paths>`); check `git diff --cached --stat` first.
+- **One commit per brief item**, message saying what was done and what was left undone: stage the
+  item's files by name, then `git commit -F <msg>`.
 - **Never amend, reset, squash, rebase or otherwise move a commit or branch once made** (the same
   rule as in `implementer/rules.md`); no force. Fixes and review follow-ups are new commits on top.
 - No merges unless the orchestrator tells you to; then `git merge --no-edit <ref>` (never rebase),
@@ -49,6 +49,18 @@ apply instead**.
   inline (`executing-plans`), item by item, test first (`test-driven-development`), break-it-once
   for each key test as the brief says. Don't run `finishing-a-development-branch`: merging is the
   owner's decision; stop at the completion report.
+- **Test before code:** see each new test fail for the right reason before writing what makes it
+  pass. Break-it-once is not a substitute for that red run. When a test needs a new seam to
+  compile, add a stub with the old behaviour first, so that the test can fail.
+- **Never a bare `git stash`** (it is easy to lose or to apply in the wrong place): make a WIP
+  commit, and leave it in the history.
+- **Commit from the index**, after checking `git diff --cached --stat`: never `git commit -- <paths>`,
+  which commits those files whole and ignores what you staged.
+- **No line-ending rewrites:** before reporting, `git diff --stat <base>` and
+  `git diff --stat --ignore-cr-at-eol <base>` (`<base>`: the commit your work started from) must
+  match.
+- **A command that waits for input never returns** (e.g. `perl -pi` with no file reads stdin) and
+  looks like a stall: give tools their input. If one hung, say so in your report.
 - **You may rule** on minor ambiguities (naming, file placement, test structure); record each
   ruling with what it costs if wrong. **Stop and report instead** when a ruling would:
   - substitute a different design for one the brief specifies;

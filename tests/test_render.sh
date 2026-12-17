@@ -266,4 +266,16 @@ test_sandbox_claude_rules_render() {
     assert_contains "its own installed path" "$out" '/usr/local/share/chargehand/sandbox-claude-rules.md'
     assert_not_contains "no placeholder left" "$out" "{{"
 }
+test_both_rules_files_carry_the_launch_lessons() {
+    for f in rules.md claude-subagent-rules.md; do
+        r="$(tr '\n' ' ' < "$HARNESS_ROOT/implementer/$f" | sed 's/  */ /g')"
+        assert_contains "$f: red run first" "$r" "add a stub with the old behaviour first, so that the test can fail"
+        assert_contains "$f: break-it-once is no red run" "$r" "Break-it-once is not a substitute"
+        assert_contains "$f: stash" "$r" "Never a bare \`git stash\`"
+        assert_contains "$f: commit from the index" "$r" "never \`git commit -- <paths>\`"
+        assert_contains "$f: line endings" "$r" "git diff --stat --ignore-cr-at-eol"
+        assert_contains "$f: hung tool" "$r" "waits for input"
+    done
+    assert_not_contains "no contradiction left" "$(cat "$HARNESS_ROOT/implementer/claude-subagent-rules.md")" 'git commit -F <msg> -- <paths>'
+}
 run_tests
