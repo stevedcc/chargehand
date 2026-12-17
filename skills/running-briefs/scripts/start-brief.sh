@@ -5,7 +5,9 @@
 # and record the brief's state (sid, launch.txt) under ~/.local/state/chargehand.
 # Usage: start-brief.sh --project <name> --tag <tag> --brief <path in repo> [--title <text>]
 #        [--role role=provider/model]... [--first-instance K] [--extra <text>] [--no-push] [--dry-run]
-#        [--resume] [--allow-paid]
+#        [--resume] [--allow-paid] [--force]
+# --force: launch although the brief's "Detail:" line is lighter than the implementer needs
+# (models.json's brief_detail).
 # --allow-paid: the owner said a pay-per-use model ("pay_per_use": true in models.json) may be used.
 # --resume: the brief's session died (provider error, quota): start a new session that carries on
 # from its worktree and state.md. Pass --role implementer=<fallback> for another model. The old
@@ -16,7 +18,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
 for lib in harness api models render; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
-project= tag= brief= title= extra= first= push=1 dry=0 resume=0 paid=; roles=()
+project= tag= brief= title= extra= first= push=1 dry=0 resume=0 paid= force=0; roles=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
@@ -30,7 +32,8 @@ while [ $# -gt 0 ]; do
         --dry-run) dry=1; shift ;;
         --resume) resume=1; shift ;;
         --allow-paid) paid=--allow-paid; shift ;;
-        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --force) force=1; shift ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -86,12 +89,21 @@ mapfile -t tool_dirs < <(jq -r '(.toolchain.ro // []) + (.toolchain.rw // []) | 
 
 # A subscription at its "max_busy_sessions" (e.g. Z.ai's 5-hour window) passes to the next model.
 if [ "$dry" -eq 1 ]; then impl="$(jq -r '.implementer[0]' <<<"$eff")"; else impl="$(models_pick "$eff" implementer $paid)"; fi
+case "$impl" in "$CLAUDE_ENGINE"/*)
+    die "the implementer $impl is Claude Code in the sandbox: launch with start-sandbox-claude-brief.sh (or pass --role implementer=<provider/model> for an OpenCode session)" ;;
+esac
 [ "$dry" -eq 1 ] || echo "chargehand: implementer model: $impl" >&2
-req="$(jq -n --arg t "${title:-Brief $tag}" --arg p "${impl%%/*}" --arg m "${impl#*/}" \
+brief_detail_check "$impl" "$repo" "$tag" "$target" "$brief" "$force"
+brief_detail_fallbacks "$eff" "$impl" "$repo" "$tag" "$target" "$brief"
+# The session starts in the project's agent clone: without a location the server uses its own
+# working directory, the first project it mounted, whatever project this is.
+clone="$(project_get "$project" agent_clone)"
+req="$(jq -n --arg t "${title:-Brief $tag}" --arg p "${impl%%/*}" --arg m "${impl#*/}" --arg d "$clone" \
         --argjson perms "$(render_permissions "$here/../permissions.json" "${tool_dirs[@]}")" \
-        '{title: $t, agent: "build", model: {providerID: $p, id: $m}, permissions: $perms}')"
+        '{title: $t, agent: "build", model: {providerID: $p, id: $m}, location: {directory: $d}, permissions: $perms}')"
 
 if [ "$dry" -eq 1 ]; then printf '%s\n\n%s\n' "$msg" "$req"; exit 0; fi
+oc_require_project_mounted "$project"
 
 # A brief that sits on the target gets its branch now, at the target.
 git -C "$repo" rev-parse -q --verify "refs/heads/brief/$tag" >/dev/null || git -C "$repo" branch "brief/$tag" "$target"

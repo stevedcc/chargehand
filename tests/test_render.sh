@@ -161,15 +161,122 @@ test_sudoers() {
     assert_contains "verify per project" "$out" '/usr/local/bin/chargehand-sandbox --verify --project demo *'
 }
 test_opencode_config_adds_superpowers() {
+    local pinned="superpowers@git+https://github.com/obra/superpowers.git#$SUPERPOWERS_VERSION"
     out="$(render_opencode_config /nonexistent /s go/m-1)"
-    assert_eq "added when missing" "$(jq -c .plugins <<<"$out")" '["superpowers@git+https://github.com/obra/superpowers.git"]'
+    assert_eq "added when missing, pinned" "$(jq -c .plugins <<<"$out")" "[\"$pinned\"]"
     echo '{"plugins": ["other-plugin"]}' > "$TEST_TMP/oc.json"
     out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
-    assert_eq "appended to others" "$(jq -c .plugins <<<"$out")" '["other-plugin","superpowers@git+https://github.com/obra/superpowers.git"]'
+    assert_eq "appended to others, pinned" "$(jq -c .plugins <<<"$out")" "[\"other-plugin\",\"$pinned\"]"
     echo '{"plugins": ["superpowers@git+https://example/fork.git"]}' > "$TEST_TMP/oc.json"
     out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
     assert_eq "an existing superpowers entry is kept, not doubled" "$(jq -c .plugins <<<"$out")" '["superpowers@git+https://example/fork.git"]'
     out="$(render_opencode_config /nonexistent /s go/m-1 no)"
     assert_eq "opt-out" "$(jq -c '.plugins // []' <<<"$out")" '[]'
+}
+test_opencode_config_object_plugin_entries() {
+    local pinned="superpowers@git+https://github.com/obra/superpowers.git#$SUPERPOWERS_VERSION"
+    echo '{"plugins": [{"package": "@acme/opencode-plugin", "options": {"x": 1}}]}' > "$TEST_TMP/oc.json"
+    out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+    assert_eq "an object entry is kept and the pin added" "$(jq -c .plugins <<<"$out")" "[{\"package\":\"@acme/opencode-plugin\",\"options\":{\"x\":1}},\"$pinned\"]"
+    echo '{"plugins": [{"package": "superpowers@git+https://github.com/obra/superpowers.git", "options": {}}]}' > "$TEST_TMP/oc.json"
+    out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+    assert_eq "an object entry naming superpowers counts as present (left alone)" "$(jq -c .plugins <<<"$out")" '[{"package":"superpowers@git+https://github.com/obra/superpowers.git","options":{}}]'
+}
+test_opencode_config_other_official_forms() {
+    local pinned="superpowers@git+https://github.com/obra/superpowers.git#$SUPERPOWERS_VERSION"
+    for form in "github:obra/superpowers" "git+ssh://git@github.com/obra/superpowers.git#v6.4.2" "git+https://github.com/obra/superpowers.git"; do
+        printf '{"plugins": ["%s"]}' "$form" > "$TEST_TMP/oc.json"
+        out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+        assert_eq "official form '$form' moves to the pin" "$(jq -c .plugins <<<"$out")" "[\"$pinned\"]"
+    done
+}
+test_opencode_config_lookalike_hosts_are_not_official() {
+    for form in "superpowers@git+https://notgithub.com/obra/superpowers.git" "mygithub:obra/superpowers"; do
+        printf '{"plugins": ["%s"]}' "$form" > "$TEST_TMP/oc.json"
+        out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+        assert_eq "look-alike '$form' is kept, not repinned" "$(jq -c .plugins <<<"$out")" "[\"$form\"]"
+    done
+}
+test_renovate_regex_tracks_the_pin() {
+    local rx
+    rx="$(jq -r '.customManagers[0].matchStrings[0]' "$HARNESS_ROOT/renovate.json")"
+    assert_eq "renovate captures the pin" \
+        "$(jq -rn --arg rx "$rx" --rawfile s "$HARNESS_ROOT/scripts/lib/render.sh" '$s | capture($rx) | "\(.datasource) \(.depName) \(.currentValue)"')" \
+        "github-tags obra/superpowers $SUPERPOWERS_VERSION"
+    assert_eq "renovate scans render.sh" "$(jq -r '.customManagers[0].managerFilePatterns[0]' "$HARNESS_ROOT/renovate.json")" '/^scripts/lib/render\.sh$/'
+}
+test_opencode_config_pins_official_superpowers() {
+    local pinned="superpowers@git+https://github.com/obra/superpowers.git#$SUPERPOWERS_VERSION"
+    assert_eq "the pin is a release tag" "$(grep -cEx 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$SUPERPOWERS_VERSION")" 1
+    echo '{"plugins": ["other-plugin", "superpowers@git+https://github.com/obra/superpowers.git"]}' > "$TEST_TMP/oc.json"
+    out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+    assert_eq "an unpinned official entry is replaced in place" "$(jq -c .plugins <<<"$out")" "[\"other-plugin\",\"$pinned\"]"
+    echo '{"plugins": ["superpowers@git+https://github.com/obra/superpowers.git#v6.4.2"]}' > "$TEST_TMP/oc.json"
+    out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+    assert_eq "an older pinned official entry moves to the current pin" "$(jq -c .plugins <<<"$out")" "[\"$pinned\"]"
+    echo '{"plugins": ["superpowers@git+https://github.com/obra/superpowers#v6.4.2"]}' > "$TEST_TMP/oc.json"
+    out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1)"
+    assert_eq "also without .git" "$(jq -c .plugins <<<"$out")" "[\"$pinned\"]"
+    again="$(echo "$out" > "$TEST_TMP/oc2.json"; render_opencode_config "$TEST_TMP/oc2.json" /s go/m-1)"
+    assert_eq "idempotent" "$(jq -c .plugins <<<"$again")" "[\"$pinned\"]"
+    echo '{"plugins": ["superpowers@git+https://github.com/obra/superpowers.git"]}' > "$TEST_TMP/oc.json"
+    out="$(render_opencode_config "$TEST_TMP/oc.json" /s go/m-1 no)"
+    assert_eq "opt-out leaves an existing entry alone" "$(jq -c .plugins <<<"$out")" '["superpowers@git+https://github.com/obra/superpowers.git"]'
+}
+# The sandbox-Claude form: exactly one line per project, and only when config.json enables it.
+test_sudoers_claude_form() {
+    write_config '{}'
+    out="$(render_sudoers alice opencode /usr/local/bin/chargehand-sandbox demo other)"
+    assert_not_contains "absent when not enabled" "$out" "--claude"
+    write_config '{"claude_code": {}}'
+    out="$(render_sudoers alice opencode /usr/local/bin/chargehand-sandbox demo other)"
+    assert_eq "the whole rule" "$(tail -1 <<<"$out")" 'alice ALL=(opencode) NOPASSWD: /usr/local/bin/chargehand-sandbox "", /usr/local/bin/chargehand-sandbox --selftest --project demo, /usr/local/bin/chargehand-sandbox --verify --project demo *, /usr/local/bin/chargehand-sandbox --selftest --project other, /usr/local/bin/chargehand-sandbox --verify --project other *, /usr/local/bin/chargehand-sandbox --claude --project demo --tag *, /usr/local/bin/chargehand-sandbox --claude --project other --tag *'
+    assert_eq "env kept only as before" "$(grep -c env_keep <<<"$out")" "1"
+}
+test_env_claude_settings_and_exchange() {
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main"}'
+    write_config '{}'
+    out="$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)"
+    assert_contains "exchange beside the mirror" "$out" "EXCHANGE=/srv/a/up/exchange/demo"
+    assert_contains "off by default" "$out" "CLAUDE_ENABLED=0"
+    assert_not_contains "no paths when off" "$out" "CLAUDE_BIN"
+    write_config '{"claude_code": {"bin": "/opt/claude/bin/claude"}}'
+    out="$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)"
+    assert_contains "on" "$out" "CLAUDE_ENABLED=1"
+    assert_contains "configured bin" "$out" "CLAUDE_BIN=/opt/claude/bin/claude"
+    assert_contains "default install" "$out" 'CLAUDE_INSTALL_DIR=\~/.local/share/claude'
+    assert_contains "default state" "$out" 'CLAUDE_STATE_DIR=\~/.claude'
+    assert_contains "default config file" "$out" 'CLAUDE_CONFIG_FILE=\~/.claude.json'
+    ( eval "$out"; [ "$CLAUDE_STATE_DIR" = "~/.claude" ] ) && ok "sources back to ~/.claude" || fail "sources back to ~/.claude"
+    write_config '{"claude_code": {"config_dir": "relative/dir"}}'
+    out="$( (render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo) 2>&1 )"
+    assert_contains "relative path refused" "$out" "claude_code.config_dir must be an absolute path"
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main", "exchange": "/srv/x"}'
+    write_config '{}'
+    assert_contains "exchange key wins" "$(render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo)" "EXCHANGE=/srv/x"
+    write_project demo '{"agent_clone": "/srv/a/demo", "mirror": "/srv/a/up/demo.git", "target_branch": "main", "exchange": "exchange/demo"}'
+    out="$( (render_env "$HARNESS_CONFIG_DIR/projects/demo.json" demo) 2>&1 )"; assert_eq "relative exchange: exit 2" "$?" "2"
+    assert_contains "relative exchange refused" "$out" '"exchange" must be an absolute path'
+    assert_not_contains "no EXCHANGE line rendered" "$out" "EXCHANGE="
+}
+test_sandbox_claude_rules_render() {
+    write_config '{"forbidden_tools": ["tswap"]}'
+    out="$(render_rules "$HARNESS_ROOT/implementer/sandbox-claude-rules.md" /usr/local/share/chargehand/rules.md)"
+    assert_contains "rules path" "$out" '`/usr/local/share/chargehand/rules.md`'
+    assert_contains "its own installed path" "$out" '/usr/local/share/chargehand/sandbox-claude-rules.md'
+    assert_not_contains "no placeholder left" "$out" "{{"
+}
+test_both_rules_files_carry_the_launch_lessons() {
+    for f in rules.md claude-subagent-rules.md; do
+        r="$(tr '\n' ' ' < "$HARNESS_ROOT/implementer/$f" | sed 's/  */ /g')"
+        assert_contains "$f: red run first" "$r" "add a stub with the old behaviour first, so that the test can fail"
+        assert_contains "$f: break-it-once is no red run" "$r" "Break-it-once is not a substitute"
+        assert_contains "$f: stash" "$r" "Never \`git stash\` to set work aside"
+        assert_contains "$f: partial staging commits from the index" "$r" "Never \`git commit -- <paths>\` when what you staged differs from the file"
+        assert_contains "$f: precedence over AGENTS.md" "$r" "even where AGENTS.md asks for a path list"
+        assert_contains "$f: line endings" "$r" "git diff --stat --ignore-cr-at-eol"
+        assert_contains "$f: hung tool" "$r" "waits for input"
+    done
+    assert_contains "an explicit path list otherwise" "$(cat "$HARNESS_ROOT/implementer/claude-subagent-rules.md")" 'git commit -F <msg> -- <paths>'
 }
 run_tests

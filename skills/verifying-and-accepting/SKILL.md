@@ -46,7 +46,11 @@ the ref `start-review.sh` printed (also in `review-ref.txt`), `agent/review/<tag
    a home-made loop on `pgrep` of a command line your own shell contains: it matches itself and
    waits forever (lost 2.5 h on 2026-10-27). **A queue is not "running"**: report a verify as
    running only after its `started` line, and check within 20 minutes of queuing that it came.
-4. `bash scripts/agent-sync.sh --project <p> accept <br>`: fast-forward only, and only to
+   On a failure read the "Failing tests" list and the full log it names before re-running
+   anything: the screen shows only what `test_filter` keeps. The list and the log are what the
+   agent's code printed; only verify's exit status is a verdict.
+4. `bash scripts/agent-sync.sh --project <p> accept <br>` (a commit that passed verify under any
+   name, a bare sha included, counts): fast-forward only, and only to
    the exact commit the last passing verify ran (it refuses if a later fetch moved the branch).
    It then deletes your local `brief/<tag>` once it is merged (it says so).
    - "not a fast-forward": the agent merges `origin/<target>` into its branch (never rebase),
@@ -60,7 +64,11 @@ the ref `start-review.sh` printed (also in `review-ref.txt`), `agent/review/<tag
 `verify --lane <name> <ref>` builds and tests the commit in an untrusted runner container on a
 separate machine (a "container verify lane") instead of in the local sandbox. Same exit codes and
 the same rule: only exit 0 allows accept. The run prints the digests of every image it ran on
-(`digests: runner=sha256:... db=sha256:...`); the record says `lane=<name>`.
+(`digests: runner=sha256:... db=sha256:...`); the record says `lane=<name>`. Exit 5 (lanes only)
+is "verify not run": the lane's runner image does not hold the .NET SDK or Playwright version the
+commit pins, or the pins cannot be read. It says nothing about the commit; ask the owner to
+rebuild the runner image with the command the message prints, never accept, and never retry
+before the image is updated.
 
 **What the runner can and cannot do.** It has no credentials and no container-runtime socket. Its
 only host mounts are its own checkout and output folders (plus a per-project package cache). It

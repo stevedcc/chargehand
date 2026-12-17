@@ -6,6 +6,7 @@
     "provider-b": { "pay_per_use": true, "pricing": { "per_mtok": { "input": 0.5, "output": 2.0, "cache_read": 0.05 } } },
     "provider-c": { "pricing": { "per_mtok": 0.03 }, "ends": "2026-12-31" }
   },
+  "brief_detail": { "provider-c/alpha-pro": "light" },
   "roles": {
     "implementer":  ["provider-c/alpha-pro", "provider-a/beta-pro"],
     "task_review":  ["provider-a/gamma-pro", "provider-b/delta-z"],

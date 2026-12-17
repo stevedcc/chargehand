@@ -17,6 +17,20 @@ parent misses a dead subagent.
    committed on `brief/<tag>` in the owner repo, see `writing-briefs`; pushes the target branch
    and `brief/<tag>` first, pins models, sends the launch message, saves the session id). `--help` for the
    rest; `--dry-run` shows the message.
+   All launchers refuse a brief whose `Detail:` line is lighter than the implementer needs
+   (`writing-briefs`, "Detail"): add the detail or name another implementer; `--force` only if
+   the owner or you accept the drift risk. `start-claude-brief.sh` checks only with `--model`.
+   Every session `start-brief.sh` and `start-review.sh` create starts in the project's agent clone
+   (`location.directory` in the create request; without it OpenCode uses the server's own
+   directory, the first project it mounted). Both refuse (exit 2) when the server that
+   `start-server.sh` started is older than the project's installed settings
+   (`/etc/chargehand/<p>.env`): the launcher mounts the projects it finds when the server starts,
+   so a project set up (or set up again) later is not mounted as installed. Restart the server
+   (Ctrl-C in its terminal, then `start-server.sh`), then launch again.
+
+## Read a review
+`bash scripts/read-review.sh --project <p> <tag>` prints a review session's report (the whole reply
+since its last prompt; exit 3 while it is still working, 4 when the turn failed, 5 when the reply is too long to fetch whole). Don't hand-write `jq` over the messages.
 
 ## Resume a dead brief
 A parent session whose provider refuses it (402, quota, authentication) cannot be moved to another
@@ -30,6 +44,76 @@ kept as `launch.txt.prev<n>`. Restart the watcher afterwards. Check first that t
 exists in the agent clone and that the fallback's subscription is live (`models.sh`). If the
 session never got its launch message, the launcher keeps it as `sid.failed-<n>` and writes no
 `sid`: just launch again.
+
+## Reviewing a brief
+Before launch, with the brief committed on `brief/<tag>` (it is pushed to the agents' mirror only):
+`bash scripts/start-review.sh --project <p> --tag <tag> --role brief_review --brief <path>
+[--extra "<what to judge>"]`. State goes to `<tag>-brief-review`; watch that tag. A second reviewer:
+`--arm <name> --model <provider/model>`, then `cross-review.sh` as for code. After revising the
+brief, commit it on `brief/<tag>` and run the same command with `--refetch` and `--extra` to have the
+revision re-reviewed. The model is models.json's `brief_review` role, else `final_review`'s.
+
+## Claude Code in the sandbox (sandbox-Claude engine)
+For a project whose `roles.implementer` names `claude-sandbox/<model>` (e.g.
+`"implementer": ["claude-sandbox/opus"]`; reviewer roles stay OpenCode models, and `models.sh`
+refuses a Claude reviewer for a Claude implementer), or per brief with
+`--role implementer=claude-sandbox/<model>`. Set up first: `setting-up-agent-sandbox`, "Claude Code
+as the implementer". `start-brief.sh` refuses such an implementer.
+- **Launch:** `bash scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path>`
+  (same preconditions as `start-brief.sh`: the brief committed on `brief/<tag>`; it pushes the
+  target and `brief/<tag>` unless `--no-push`; `--first-instance`, `--extra`, `--dry-run`). It
+  makes the message FIFO `input`, writes `prompt.md` (the launch message: brief, E2E range, model pin; a record) and `system.md` (the
+  installed rules with the Claude addendum `implementer/sandbox-claude-rules.md`) to the exchange
+  folder, starts `chargehand-sandbox --claude` detached as the agent user, and records in the
+  brief's state folder `engine` (`claude-sandbox`), `claude.pid` (PID and start time),
+  `stream.jsonl` (the stream-json), `stderr.log`, `launch.txt`, `model.txt` and `sid` (from the
+  stream's init event; it prints it). The launcher makes the worktree `.worktrees/<tag>` in the
+  agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; it
+  runs no reviews.
+- **The run is interactive:** it reads its messages from the FIFO, the launch message first, and
+  after each turn waits for the next. `bash scripts/claude-send.sh --project <p> --tag <tag> --text
+  "<message>"` (or `--file <path>`) sends one: findings to fix, an answer, "continue" when a turn
+  ended early. It reaches the run after its current tool calls, or starts a new turn. Restart the
+  watcher after sending. `claude-send.sh ... --stop` closes the channel when the brief is done:
+  the run finishes what it started and exits. Close it before resuming or relaunching. A message
+  is at most 48 KiB as JSON: put longer material in a file on the brief's branch and point to it.
+  A write the run does not take within 60 s marks the channel broken (part of a line may be in the
+  pipe), and nothing more is sent: `--stop`, then `--resume`, which gives the new run a new channel.
+- **Watch:** `watch.sh` as for any brief (the `engine` file switches it to the stream; no server
+  needed): 0 = the turn ended with a success `result` and every message sent has had its turn (the
+  run waits for a message, or has ended after `--stop`); 9 = a `result` that is an error, the run
+  gone before answering its last message, a final result holding `<tool_call>` text, or a rate-limit (`rate_limit_event`
+  rejected) or authentication error event, its message in the report (each event reported once);
+  a run that ends with a success `result` recovered from such events, so they do not count then;
+  7 = no new stream line for the stall threshold while the run lives. Never verify after a 9.
+  To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
+  (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
+  then resume.
+- **Reviews:** after exit 0, the OpenCode reviewers, as for a Claude-subagent branch. The commits
+  are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
+  the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
+  `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
+  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
+  Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
+  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`.
+- **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
+  `claude-send.sh`): `bash
+  scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
+  "<findings, verbatim>"`. It refuses while the run lives, runs `claude --resume <sid>` in the same
+  worktree, and keeps the earlier run as `stream.jsonl.prev<n>`, `stderr.log.prev<n>`,
+  `sid.prev<n>`, `launch.txt.prev<n>`. Restart the watcher afterwards. A pinned model cannot
+  switch providers: on a quota error, wait for the window or relaunch the brief on another engine.
+- **Cost:** `brief-cost.sh` reads the `result` events: the newest run's last one carries the
+  conversation's cost and per-model usage (a resumed run's include the earlier runs'), and token
+  usage is summed over every turn of every run. The cost is the CLI's API-equivalent
+  `total_cost_usd`, not billed on a subscription; exit 3 when no result carries cost or usage.
+- **Model:** the launcher passes `--model`, but Claude Code also reads settings files the agent can
+  write (`~/.claude/settings.json`, the worktree's `.claude/settings*.json`), which can set `env`
+  or subagent models. The pin is the launch's and the rules', not a boundary; the boundary is the
+  sandbox below.
+- **Boundary:** the agent runs as the agent user in bubblewrap with permission checks off; it can
+  read its own Claude credentials (as OpenCode agents read their provider logins) and nothing of
+  the owner's.
 
 ## Branches implemented outside the sandbox
 A Claude subagent implements in the owner's repo (rules: `implementer/claude-subagent-rules.md`).
@@ -46,12 +130,39 @@ review session fetches the tip into the agent clone as `review/<tag>-<sha7>`; th
 take `agent/review/<tag>-<sha7>`, `accept` takes `review/<tag>-<sha7>`. (An OpenCode implementer's
 branch is `agent/brief/<tag>` / `accept brief/<tag>`.) After the implementer fixes findings, never
 start a second review for the new tip: run `bash scripts/start-review.sh --refetch --project <p>
---tag <tag> --branch brief/<tag>`, which pushes it and has the existing review session only fetch
-it, and use the new ref it prints (the old one is stale).
+--tag <tag> --branch brief/<tag> --extra "<what to check>"` (or `--prompt <file>`), which pushes it,
+sends the existing review session the re-review (the delta `<old>..<new>` since the tip it last
+reviewed, and the implementer's report), and prints the new ref; use that one (the old one is stale).
+Without `--extra` or `--prompt` it only has the session fetch the new tip, for verify.
 
 **Busy limits:** a subscription with `"max_busy_sessions"` in models.json (Z.ai: 1, its 5-hour
 window can't take two heavy sessions) is skipped while that many of its sessions are busy;
 start-brief.sh and start-review.sh take the role's next model and say so.
+
+**The implementer's report** goes into the shipped review prompt by itself: every turn's, from the
+brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the review the brief's tag.
+For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
+it only where it says `{REPORT}`. The script warns when there is none.
+
+## Two reviewers: cross-examine after the first round
+The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
+one review ref, so their temporary edits cannot disturb each other.
+When two reviewers from different model families review the same tip, run this once both have
+sent their first report, not before (each must review on its own first):
+`bash scripts/cross-review.sh --project <p> --a <tag>-review --b <tag>-review-<arm>` sends each
+review session the other's report (template `cross-review.md`) in its existing, cached session.
+Watch both tags; when both are idle, `cross-review.sh ... --collect` saves each reply as
+`cross.md` and prints each reviewer's withdrawn findings and remaining disagreements. Only if
+disputes remain, `--second` once (each answers only the disputes about its own findings, keep or
+withdraw with evidence), then `--collect` again; there is no third exchange. A cross reply cut off as a text tool call is kept as
+`cross.refused.md`: prompt that session to continue, then `--collect --prompt <id of that message>`. It refuses a report
+that is empty or holds a tool call written as text (a `<tool_call>` tag followed by `{` or `</tool_call>`; a report that only quotes the tag is fine). A rerun also finishes a partial send of `--second`; `--collect` refuses while the follow-up has reached only one reviewer. A rerun after the review moved to a new tip starts a new exchange (the old one moves to `round-<sha7>/`). If a send was cut off after the server may have taken it, the rerun stops and says how to check (`<stage>.sending`). Fold the result into one list for the implementer:
+- Fix every finding both agree on, and every finding one raised that the other did not dispute.
+- A finding is dropped only when its own author withdraws it.
+- Severity disputes of one step (Critical/Important, Important/Minor) are ignored.
+- Design disagreements go to the owner, not to another round.
+- In the next round both reviewers check all the fixes: `start-review.sh --refetch ... --extra "<the merged list>"` for each arm sends the re-review of the delta since its last tip.
+- A reviewer's report is all its text since its last prompt (tool calls in between are fine). A report split over a "continue" prompt is not: ask the reviewer for the whole report in one message before cross-examining.
 
 ## Watch
 Run `bash scripts/watch.sh --project <p> <tag>...` with Claude Code's **`run_in_background`**
@@ -78,7 +189,7 @@ one for the same tag refuses to start (exit 2, pid file `watch.pid` in the brief
 stop the old one first. The watcher reads messages newest-first by `time.created`, so it does not
 depend on the order the server lists them in.
 
-| 0 idle | The outcome is a success (`succeeded`): `verifying-and-accepting`. Exit 0 is never an idle that ended in an error: those are exit 9. |
+| 0 idle | The outcome is a success (`succeeded`) and the whole session tree is idle (it says "waiting" while the brief's session is idle but subagents still work): `verifying-and-accepting`. Exit 0 is never an idle that ended in an error: those are exit 9. |
 | 1 timeout | nothing happened; restart the watcher |
 | 2 usage error | the watcher did not start: no `sid` for a tag, a bad tag or project, bad config, or the brief is already being watched. The message says which; fix it, then start the watcher. (A script `die` anywhere uses 2.) |
 | 4 permission | (only requests from the watched briefs' sessions stop the watcher; a request from any other session is printed once as information and answered by whoever runs that session) read the resource; `bash scripts/answer.sh permission <s> <id> once\|reject "<why>"`. Never allow paths outside the clone and `/tmp`. These rules are guard rails, not a boundary: the agent runs as the same user as the OpenCode server and can read its password, so it could answer its own requests. The boundary is the agent user, the sandbox and your diff review. |
@@ -86,11 +197,13 @@ depend on the order the server lists them in.
 | 6 subagent error | read that child's last messages first, then prompt the brief's session: "Subagent `<s>` ended with `<error>` at `<time>`; check its work in git and continue." Quota errors: the fallback model in the launch message applies. |
 | 7 stalled | inspect the children. A child whose last tool calls completed with no model reply since is a hung model request: `bash scripts/answer.sh interrupt <child>`; the parent sees the subagent cancelled and retries. A tool call shown as `running` for 15 minutes is usually an unanswered permission request or question: run `bash scripts/answer.sh pending <brief's session>` first and answer what it lists (only `watch.sh` reports permissions; a home-made watcher misses them). Only if nothing is pending and the tool's process is gone: `answer.sh interrupt` the session, wait for `idle`, then prompt it; a prompt sent while it is busy is queued and dropped by the interrupt. Otherwise as 6. |
 | 8 server down | tell the owner; nothing else works until it is back. If the report says `API LOCK STUCK`, the server is fine: another script (a second watcher, a `brief-cost.sh`, a hung wrapper) holds `<state dir>/api.lock`; find and end it, then restart. |
-| 9 brief session error | The brief's own session failed (provider error such as 402, quota or authentication) or went idle with an outcome that is not a success. **Never verify it.** Show the owner the provider and the message from the report. On 402 or a quota error tell the owner at once: the session's model is pinned and the provider refuses it, so prompting the same session fails again; resume on the fallback model from the launch message (see Resume a dead brief); a pay-per-use fallback needs the owner's yes and `--allow-paid`. Other errors: read the last messages, then prompt the session to continue (if it errors again, resume). |
+| 9 brief session error | The brief's own session failed (provider error such as 402, quota or authentication), went idle with an outcome that is not a success, or went idle after a final message that holds tool calls written as text (`<tool_call>`, seen with MiMo: it never ran them; the report says "final message holds tool calls written as text"; prompt the session to continue with real tool calls; if the same session does it again, resume the brief on the fallback model). **Never verify it.** Show the owner the provider and the message from the report. On 402 or a quota error tell the owner at once: the session's model is pinned and the provider refuses it, so prompting the same session fails again; resume on the fallback model from the launch message (see Resume a dead brief); a pay-per-use fallback needs the owner's yes and `--allow-paid`. Other errors: read the last messages, then prompt the session to continue (if it errors again, resume). |
 | 10 watcher blind | The watcher could not read the brief's messages for 3 polls (the report says why: session not on the server, empty message list, list fetch failing). The brief may be fine; restarting will not help until the cause is fixed. Check the server and `sid` (`start-brief.sh` writes `sid` only after the launch message is accepted), then restart. |
+| 11 no verdict | A review session went idle without the "Ready to merge: yes/no" (or "Ready to implement") line its prompt asked for: the report stopped short (seen with MiMo). Prompt the session to finish the report, ending with that line; restart the watcher. A follow-up you send a review session by hand must ask for that line again: the expectation stays until the next `--refetch` or cross-examination. |
 
 Send prompts with the API (`POST /api/session/<sid>/prompt` `{text}`, via `oc_api` in
-`scripts/lib/api.sh`).
+`scripts/lib/api.sh`). Its third argument is a **file** holding the body, not the JSON text:
+`jq -n --arg t "<message>" '{text: $t}' > body.json; oc_api POST /api/session/<sid>/prompt body.json`.
 
 ## Parallel briefs: integrate early
 While two or more briefs run, run `bash scripts/integrate.sh --project <p>` after each watcher

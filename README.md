@@ -102,6 +102,11 @@ through `accept`. On the orchestrating side, Claude Code with Superpowers' `brai
   worktree under `implementer/claude-subagent-rules.md`; `start-review.sh` pushes its branch to
   the agents' mirror and starts an OpenCode review of it, so verify and accept stay the same.
   This implementer is trusted like you: its builds and tests run with your rights. Use it only on repos whose tests you would run yourself.
+- **Claude Code can implement inside the sandbox too** (`"implementer": ["claude-sandbox/opus"]`):
+  the `claude` CLI runs headless as the agent user in the same bubblewrap sandbox, on the agent
+  user's own Claude login, with permission checks off because the sandbox is the boundary. It
+  sees its own Claude credentials and nothing of yours; reviews stay with OpenCode models
+  (`start-sandbox-claude-brief.sh`; off until config.json has `"claude_code"`).
 - **Briefs can run side by side.** `integrate.sh` test-merges their branches early (`git merge-tree`),
   so a conflict shows up while both briefs are still running, not at accept time.
 - **Plans with a short window** (for example a 5-hour quota) can declare `max_busy_sessions`;
@@ -160,7 +165,10 @@ A verify can also run on a separate machine in an untrusted container (`agent-sy
 <name>`, set up with `setup-lane.sh` as the lane's own user, no sudo). The runner has no
 credentials and no runtime socket, runs as non-root UID 1000, and has outbound network only
 while restoring packages; build and tests run on a private internal network with the project's
-service containers. Images are pinned by digest and only pushed digests count. A project needs an
+service containers. Images are pinned by digest and only pushed digests count. The runner image
+is built from the project's own version pins (`images/build.sh runner --from <repo>`: the .NET SDK
+from `global.json`, Playwright from the project files) and records them; a verify whose commit
+pins other versions stops with exit 5 and the rebuild command. A project needs an
 external database via an environment variable instead of Testcontainers, and test categories
 that need the runtime itself do not run on a lane. See the `setting-up-agent-sandbox` and
 `verifying-and-accepting` skills.
@@ -224,7 +232,11 @@ Once per machine; steps 4 and 5 again for each further project.
    from, the root-owned launcher `/usr/local/bin/chargehand-sandbox` and project settings
    (`/etc/chargehand/`), a sudoers entry allowing only the launcher's fixed forms, and the agent's
    OpenCode config: Chargehand's rules, the pinned pattern-applier subagent, and the
-   [Superpowers](https://github.com/obra/superpowers) plugin (added if missing; if your own
+   [Superpowers](https://github.com/obra/superpowers) plugin, pinned to a release tag
+   (`SUPERPOWERS_VERSION` in `scripts/lib/render.sh`; added if missing, an entry for the official
+   repository is moved to that tag, a fork is kept; OpenCode installs a plugin once and never
+   updates it, so the tag is the only way a new release reaches the agents: Renovate opens a PR for
+   it, then re-run this setup and restart the server). If your own
    `~/.config/opencode/opencode.json` exists, it is the starting point, providers included but
    without API keys, tokens or other credentials; setup lists what it dropped, and the agent logs
    in to its providers itself in step 5).
@@ -241,16 +253,46 @@ Once per machine; steps 4 and 5 again for each further project.
    sudo -n -u <agent> /usr/local/bin/chargehand-sandbox --selftest --project <name>
    ```
    Every line must say `ok`. A `FAIL` is a hole in the sandbox, not noise.
-7. **Start the OpenCode server** in the sandbox, with its password from wherever you keep secrets:
+7. **Start the OpenCode server** in the sandbox, in a terminal you keep open:
    ```
-   OPENCODE_SERVER_PASSWORD="$(secret-tool lookup service opencode)" sudo -n -u <agent> /usr/local/bin/chargehand-sandbox
+   bash <plugin>/skills/setting-up-agent-sandbox/scripts/start-server.sh
    ```
+   It takes the password from `config.json`'s `server_password`, in any of its forms (a secret
+   manager's wrapper too, e.g. `tswap run`), and hands it on in the environment of the processes
+   that run the server (the inhibitor, `sudo` and the launcher: yours, for the server's lifetime),
+   never in an argument or a file. The wrapper form has one exception: the script runs again under
+   the wrapper with the value as an argument, so it is in the process list for the moment that run
+   takes to start the server (a few config reads), as it is in `curl`'s for each API call in that
+   form. A value Chargehand reads (env, file or command form) is refused if it has a line break.
+   The launcher refuses to serve without a password, so a sudoers rule that drops it fails loudly
+   instead of starting an open server (re-run setup after updating Chargehand to install that
+   launcher). The script also keeps the machine from suspending
+   while the server runs (`gnome-session-inhibit`, else `systemd-inhibit`; `--no-inhibit` skips
+   that). Ctrl-C stops the server.
 8. **Run a brief.** Ask Claude to write one (`writing-briefs`) and run it (`running-briefs`); it
    launches, watches, answers, verifies (`verifying-and-accepting`) and writes the retro
    (`writing-retros`).
 
 Re-run step 4 (and 6) after changing a project's config, `implementer/` or the launcher: agents
-only ever see the root-owned installed copies.
+only ever see the root-owned installed copies. Then restart the server (step 7): it mounts the
+projects it finds when it starts, and launches for a project set up after that refuse until then.
+
+## Updating OpenCode
+
+```
+bash <plugin>/skills/setting-up-agent-sandbox/scripts/update-opencode.sh --project <name>
+```
+
+It refuses while sessions are busy (`--force` goes on anyway), upgrades OpenCode as the agent
+user (`sudo -iu`: one password prompt, and the agent's own login shell and `opencode` binary run,
+as the agent), runs the sandbox self-test and stops before the server is touched unless it prints
+`ok` lines and nothing else, checks for busy sessions again, stops the server that
+`start-server.sh` started (or asks you to press Ctrl-C in its terminal), waits for you to run
+`start-server.sh` again, and then prints the project's model allocation against the new server.
+It refuses too when it cannot read every recent session's activity, and after the restart it
+checks that the server refuses a request without credentials. Interrupted after the stop, it says
+how to start the server again. A server started by an older `start-server.sh` (its `server.pid`
+not mode 600) is not signalled: you get the Ctrl-C prompt once. Linux only.
 
 ## Tests
 

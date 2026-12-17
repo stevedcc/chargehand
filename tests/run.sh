@@ -5,6 +5,7 @@
 # HARNESS_TESTS_STRICT=1 turns any skip into a failure (use it where the tools should exist).
 cd "$(dirname "$0")" || exit 1
 status=0 skipped=0 log="$(mktemp)"
+compgen -G 'test_*.sh' >/dev/null || { echo "FAILURES: no test files"; exit 1; }
 for f in test_*.sh; do
     echo "== $f"
     bash "$f" 2>&1 | tee -a "$log"

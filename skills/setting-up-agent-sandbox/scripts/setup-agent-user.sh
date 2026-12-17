@@ -87,9 +87,10 @@ for name in "${projects[@]}"; do
 
     step "4. [$name] toolchain"
     if [ -n "$sdk_src" ] && [ -n "$sdk_dst" ]; then
-        [ -e "$sdk_dst" ] || cp -a "$sdk_src" "$sdk_dst"
+        if [ -e "$sdk_dst" ]; then did="kept the existing copy at $sdk_dst (remove it to copy $sdk_src again)"
+        else cp -a "$sdk_src" "$sdk_dst"; did="$sdk_src copied to $sdk_dst"; fi
         chown -R root:root "$sdk_dst"; chmod -R a+rX,go-w "$sdk_dst"
-        echo "$sdk_src copied to $sdk_dst (root-owned, read-only)"
+        echo "$did (root-owned, read-only)"
     else
         echo "no sdk_source/sdk_dest: nothing to copy"
     fi
@@ -97,6 +98,14 @@ for name in "${projects[@]}"; do
     step "5. [$name] exchange area"
     install -d -o root -g root -m 0755 "$(dirname "$clone")"
     install -d -o "$OWNER" -g "$OWNER" -m 0755 "$(dirname "$mirror")"
+    # Launch files for the sandbox-Claude engine (prompt.md, system.md per brief): the owner's,
+    # readable by the agent, never writable by it.
+    exchange="$(exchange_dir "$pfile" "$name")"
+    # The parent only when missing: install -d sets owner and mode on an existing operand too, and
+    # a custom "exchange" such as /srv/x must not hand /srv to the owner.
+    [ -d "$(dirname "$exchange")" ] || install -d -o "$OWNER" -g "$OWNER" -m 0755 "$(dirname "$exchange")"
+    install -d -o "$OWNER" -g "$OWNER" -m 0755 "$exchange"
+    echo "exchange folder $exchange (owned by $OWNER, read-only to the agent)"
 
     step "6. [$name] mirror $mirror (owned by $OWNER, read-only to everyone else)"
     [ -d "$mirror" ] || as_owner git clone -q --bare "$repo" "$mirror"
@@ -135,6 +144,10 @@ install -d -o root -g root -m 0755 "$SHARE" "$SHARE/agents"
 render_rules "$HARNESS_ROOT/implementer/rules.md" "$SHARE/rules.md" > "$SHARE/rules.md.tmp"
 install -o root -g root -m 0644 "$SHARE/rules.md.tmp" "$SHARE/rules.md"; rm -f "$SHARE/rules.md.tmp"
 install -o root -g root -m 0644 "$HARNESS_ROOT"/implementer/agents/*.md "$SHARE/agents/"
+# The sandbox-Claude implementer's addendum to rules.md (start-sandbox-claude-brief.sh puts both in
+# its system prompt; its Task subagents read the installed copies).
+render_rules "$HARNESS_ROOT/implementer/sandbox-claude-rules.md" "$SHARE/rules.md" > "$SHARE/sandbox-claude-rules.md.tmp"
+install -o root -g root -m 0644 "$SHARE/sandbox-claude-rules.md.tmp" "$SHARE/sandbox-claude-rules.md"; rm -f "$SHARE/sandbox-claude-rules.md.tmp"
 ls -l "$SHARE" "$SHARE/agents"
 
 step "11. sudoers: $OWNER may run only the launcher's fixed forms, as $AGENT"
@@ -165,8 +178,10 @@ low="$(jq -r '.roles.low_level[0] // empty' "$HARNESS_CONFIG_DIR/models.json")"
 # "superpowers": false (for someone who supplies equivalent skills another way).
 sp="$(jq -r 'if .superpowers == false then "no" else "yes" end' "$HARNESS_CONFIG_DIR/config.json")"
 render_opencode_config "$work/base.json" "$SHARE" "$low" "$sp" > "$work/opencode.json"
-if [ "$sp" = yes ] && ! jq -e '(.plugins // []) | any(test("superpowers"))' "$work/base.json" >/dev/null 2>&1; then
-    echo "  added the Superpowers plugin for '$AGENT' (opencode.json \"plugins\"; set \"superpowers\": false in config.json to opt out)"
+# Report a change to the plugin list (added, or an official entry moved to SUPERPOWERS_VERSION):
+# OpenCode only loads it after a restart of the server.
+if [ "$sp" = yes ] && [ "$(jq -c '.plugins // []' "$work/base.json" 2>/dev/null || echo '[]')" != "$(jq -c '.plugins // []' "$work/opencode.json")" ]; then
+    echo "  Superpowers plugin for '$AGENT' set to $SUPERPOWERS_VERSION (opencode.json \"plugins\"; restart the OpenCode server to load it; set \"superpowers\": false in config.json to opt out)"
 fi
 as_agent sh -c 'umask 077; cat > "$1"' sh "$oc" < "$work/opencode.json"
 jq -c '{instructions, agents: (.agents | map_values(.model))}' "$work/opencode.json"
@@ -201,7 +216,25 @@ Then, from your own account:
 
   sudo -n -u $AGENT $LAUNCHER --selftest --project ${projects[0]}   # must print only "ok" lines
 
-and start the server with its password in OPENCODE_SERVER_PASSWORD, however you keep secrets, e.g.
+and start the server in a terminal you keep open (the password comes from config.json's
+server_password, in any of its forms), or restart it if it was running: it mounts only the
+projects set up when it started:
 
-  OPENCODE_SERVER_PASSWORD="\$(secret-tool lookup service opencode)" sudo -n -u $AGENT $LAUNCHER
+  bash $HARNESS_ROOT/skills/setting-up-agent-sandbox/scripts/start-server.sh
 EOF
+if claude_code_enabled; then
+    cbin="$(claude_code_get bin '~/.local/bin/claude')"
+    cat <<EOF
+
+Claude Code implementer (config.json "claude_code"): if Claude Code isn't installed and logged in
+for '$AGENT' yet (as that user, not root; the login is the agent's own, never yours):
+
+  sudo -iu $AGENT
+  curl -fsSL https://claude.ai/install.sh | bash
+  $cbin auth login      # prints a URL: open it, sign in with the subscription, paste the code
+  $cbin auth status --text
+  exit
+
+Then the self-test above must also print "ok    claude binary" and "ok    claude logged in".
+EOF
+fi

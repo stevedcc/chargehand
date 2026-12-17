@@ -131,6 +131,13 @@ test_verify_exit_codes_are_told_apart() {
         assert_eq "not recorded" "$(ls "$HARNESS_STATE_DIR/demo/verified" 2>/dev/null | wc -l)" "0"
     done
 }
+test_verify_exit_5_without_a_lane_is_the_launchers() {
+    # Only a lane's 5 means "the runner image does not match the pins"; the local launcher's stays its own.
+    repos; fake_sudo 5; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; rc=$?
+    assert_eq "exit 5 passed through" "$rc" "5"
+    assert_contains "the launcher message" "$out" "could not run the verification (launcher exit 5"
+    assert_not_contains "no lane message" "$out" "runner image"
+}
 # A launcher that answers 3 (busy) for its first N calls, then starts (prints "Verifying", as the
 # real one does only once it holds the lock) and exits with the given code.
 fake_busy_sudo() {
@@ -235,6 +242,11 @@ test_lane_verify_exit_codes_and_wait() {
     assert_contains "says the lane's runtime" "$out" "the lane's container runtime is unavailable"
     fake_lane 10 ""
     PATH="$TEST_TMP/bin:$PATH" sync verify --wait --lane box main >/dev/null 2>&1; assert_eq "failure is final" "$?" "10"
+    fake_lane 5 ""
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify --lane box main 2>&1)"; rc=$?
+    assert_eq "image does not match the pins" "$rc" "5"
+    assert_contains "says verify not run" "$out" "chargehand: verify not run: the lane's runner image does not match the commit's pins, or they cannot be read (see above)"
+    assert_not_contains "not unreachable" "$out" "could not reach"
 }
 test_lane_exit_3_and_unreachable_messages_are_lane_specific() {
     fake_lane 3 ""
@@ -256,4 +268,98 @@ test_accept_reads_a_lane_record() {
     assert_eq "owner branch moved" "$(g -C "$W" log -1 --format=%s main)" "agent work"
 }
 
+
+# The record is by commit too: a verify given one name (a bare sha, say) counts for another.
+test_accept_takes_a_commit_verified_under_another_name() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "agent work"
+    sync fetch >/dev/null; fake_sudo 0; PATH="$TEST_TMP/bin:$PATH" sync verify "$(g -C "$C" rev-parse HEAD)" >/dev/null
+    sync accept brief/x >/dev/null 2>&1; assert_eq "accepted" "$?" "0"
+    assert_eq "owner branch moved" "$(g -C "$W" log -1 --format=%s main)" "agent work"
+}
+test_accept_still_refuses_a_commit_nothing_verified() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "verified"
+    sync fetch >/dev/null; fake_sudo 0; PATH="$TEST_TMP/bin:$PATH" sync verify agent/brief/x >/dev/null
+    g -C "$C" commit -q --allow-empty -m "after verify"; sync fetch >/dev/null
+    out="$(sync accept brief/x 2>&1)"; assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "moved since verify"
+}
+test_fetch_lists_what_each_branch_adds() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "brief work"
+    out="$(sync fetch)"
+    assert_contains "names the branch" "$out" "New on agent/brief/x:"
+    assert_contains "and its commit" "$out" "brief work"
+    assert_not_contains "nothing new on the target" "$out" "New on agent/main:"
+}
+
+test_a_verify_that_does_not_pass_records_no_commit() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "work"
+    sync fetch >/dev/null 2>&1
+    for rc in 3 10; do fake_sudo $rc; PATH="$TEST_TMP/bin:$PATH" sync verify agent/brief/x >/dev/null 2>&1; done
+    assert_eq "nothing recorded by commit" "$(ls "$HARNESS_STATE_DIR/demo/verified-sha" 2>/dev/null | wc -l)" "0"
+    sync accept brief/x >/dev/null 2>&1; assert_eq "not accepted" "$?" "2"
+}
+test_fetch_says_when_a_branch_moved_with_nothing_new() {
+    repos; g -C "$C" checkout -q -b brief/x
+    out="$(sync fetch 2>/dev/null)"; assert_contains "named" "$out" "Moved, nothing beyond main: agent/brief/x"
+}
+
+# fake_verify RC: sudo stands for the launcher: filtered lines, the marker, then everything.
+fake_verify() {
+    mkdir -p "$TEST_TMP/bin"
+    cat > "$TEST_TMP/bin/sudo" <<XEOF
+#!/bin/sh
+printf '%s\n' 'chargehand: log key 0123456789abcdef' 'Verifying abc lane' 'Failed!  - Failed: 1' \
+    '=== chargehand: full output ===' 'still shown' '=== chargehand: full output 0123456789abcdef ===' \
+    'Restore complete' '  Failed Ns.Cls.Name [5 s]' '   boom' 'not ok 2 - adds up' '  FAIL  saves state'
+printf 'escape \033[2Jhere\n'
+exit $1
+XEOF
+    chmod +x "$TEST_TMP/bin/sudo"
+}
+logs() { ls "$HARNESS_STATE_DIR"/demo/verify-logs/*.log 2>/dev/null; }
+test_verify_keeps_the_full_log_and_names_failing_tests() {
+    repos; fake_verify 10
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 10" "$?" "10"
+    assert_not_contains "the full output is not on screen" "$out" "Restore complete"
+    assert_not_contains "nor the marker" "$out" "full output 0123456789abcdef"
+    assert_contains "a marker without the key hides nothing" "$out" "still shown"
+    assert_contains "names them" "$out" "Failed Ns.Cls.Name"
+    assert_contains "TAP too" "$out" "not ok 2 - adds up"
+    assert_contains "and this repo's form" "$out" "FAIL  saves state"
+    log="$(logs)"; assert_contains "says where" "$out" "$log"
+    assert_contains "everything is in it" "$(cat "$log")" "Restore complete"
+    assert_contains "what was shown too" "$(cat "$log")" "Failed: 1"
+    assert_contains "stripped" "$(cat "$log")" "escape here"
+}
+test_verify_takes_the_projects_failing_test_pattern_and_prunes_logs() {
+    repos; fake_verify 10
+    jq '. + {failed_test_pattern: "^Restore"}' "$HARNESS_CONFIG_DIR/projects/demo.json" > "$TEST_TMP/p" && mv "$TEST_TMP/p" "$HARNESS_CONFIG_DIR/projects/demo.json"
+    mkdir -p "$HARNESS_STATE_DIR/demo/verify-logs"
+    for i in $(seq 25); do touch -d "2026-01-01 00:00:$i" "$HARNESS_STATE_DIR/demo/verify-logs/old$i.log"; done
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"
+    assert_contains "by the project's pattern" "$out" $'Failing tests (as the suites printed them):\n  Restore complete'
+    assert_eq "20 logs kept" "$(logs | wc -l)" "20"
+    if [ -e "$HARNESS_STATE_DIR/demo/verify-logs/old1.log" ]; then fail "the oldest went"; else ok "the oldest went"; fi
+}
+test_a_passing_verify_keeps_its_log_quietly() {
+    repos; fake_verify 0
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_not_contains "no failing list" "$out" "Failing tests"
+    assert_contains "says where" "$out" "$(logs)"
+}
+
+test_a_long_failing_list_keeps_the_last_and_says_how_many_more() {
+    repos; mkdir -p "$TEST_TMP/bin"
+    printf '#!/bin/sh\nfor i in $(seq 60); do echo "not ok $i - t"; done\nexit 10\n' > "$TEST_TMP/bin/sudo"; chmod +x "$TEST_TMP/bin/sudo"
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"
+    assert_contains "says how many" "$out" "(10 earlier ones are in the log)"
+    assert_contains "the last is listed" "$out" "  not ok 60 - t"
+    assert_not_contains "the first is not" "$(sed -n '/^Failing tests/,$p' <<<"$out")" "not ok 1 - t"
+}
+
+test_a_launcher_that_sends_no_full_output_is_said() {
+    repos; fake_sudo 0
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_contains "says so" "$out" "re-run setup-agent-user.sh"
+    for rc in 3 1; do fake_sudo $rc; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "not when nothing was verified ($rc)" "$out" "re-run setup"; done
+    fake_verify 0; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "quiet with a current one" "$out" "re-run setup"
+}
 run_tests
