@@ -95,6 +95,8 @@ dir="$(brief_dir "$project" "$tag-$kind${arm:+-$arm}")"; mkdir -p "$dir"
 # The tip being pushed names the ref the reviewer fetches it into, so verify and accept can name it.
 sha="$(git -C "$repo" rev-parse --verify "refs/heads/$branch^{commit}")" || die "no branch $branch in $repo"
 ref="$refdir/$tag-${sha:0:7}"
+[ -z "$base" ] || [ "$(git -C "$repo" rev-parse -q --verify "$base^{commit}" || true)" != "$sha" ] \
+    || die "nothing to review: $branch is at the base commit $base (--branch is a branch of $repo; see running-briefs, \"The final review\")"
 [ "$kind" = review ] || [ "$(git -C "$repo" cat-file -t "$sha:$brief" 2>/dev/null)" = blob ] \
     || die "no brief $brief committed on $branch in $repo"
 # verify_hint: a code review's ref is what gets verified and accepted; a brief review's is not.

@@ -89,13 +89,9 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
   (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
   then resume.
-- **Reviews:** after exit 0, the two-model final review (below), as for any branch. The commits
-  are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
-  the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
-  `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
-  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role final_review ...`.
-  Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
-  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`, for each arm.
+- **Reviews:** after exit 0, the two-model final review (above), which also says how to bring the
+  tip into the owner repo. Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any
+  branch reviewed this way.
 - **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
   `claude-send.sh`): `bash
   scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
@@ -156,7 +152,11 @@ implementer's: they complement each other. Implementers don't run their own fina
 4. Fixes go back to **both** sessions: `start-review.sh --refetch ...` and again with `--arm second`.
    Without the arm the second reviewer never sees them.
 
-For an OpenCode brief the branch is `--branch brief/<tag> --base <brief commit>`. The brief is not
+`--branch` is always a branch of the owner repo, and an implementer's commits are in the agent
+clone, so bring the tip over first, for OpenCode and sandbox-Claude alike: `agent-sync.sh --project
+<p> fetch`, `git -C <owner repo> branch -f review-of/<tag> agent/brief/<tag>`, then
+`--branch review-of/<tag> --base <brief commit>` (again before each `--refetch`). Never pass
+`brief/<tag>`: in the owner repo it holds only the brief. A brief is not
 reviewed until both have reported: if one dies, restart it or take another model; if no second
 model of another family is left, stop and tell the owner (pay-per-use needs their yes).
 Task reviews are the implementer's skill's (a Claude subagent can start no reviewer, so has none):
@@ -207,7 +207,7 @@ one for the same tag refuses to start (exit 2, pid file `watch.pid` in the brief
 stop the old one first. The watcher reads messages newest-first by `time.created`, so it does not
 depend on the order the server lists them in.
 
-| 0 idle | The outcome is a success (`succeeded`) and the whole session tree is idle (it says "waiting" while the brief's session is idle but subagents still work): for an implementer, the final review (below), then `verifying-and-accepting`. Exit 0 is never an idle that ended in an error: those are exit 9. |
+| 0 idle | The outcome is a success (`succeeded`) and the whole session tree is idle (it says "waiting" while the brief's session is idle but subagents still work): for an implementer, the final review (above), then `verifying-and-accepting`. Exit 0 is never an idle that ended in an error: those are exit 9. |
 | 1 timeout | nothing happened; restart the watcher |
 | 2 usage error | the watcher did not start: no `sid` for a tag, a bad tag or project, bad config, or the brief is already being watched. The message says which; fix it, then start the watcher. (A script `die` anywhere uses 2.) |
 | 4 permission | (only requests from the watched briefs' sessions stop the watcher; a request from any other session is printed once as information and answered by whoever runs that session) read the resource; `bash scripts/answer.sh permission <s> <id> once\|reject "<why>"`. Never allow paths outside the clone and `/tmp`. These rules are guard rails, not a boundary: the agent runs as the same user as the OpenCode server and can read its password, so it could answer its own requests. The boundary is the agent user, the sandbox and your diff review. |
