@@ -268,4 +268,25 @@ test_accept_reads_a_lane_record() {
     assert_eq "owner branch moved" "$(g -C "$W" log -1 --format=%s main)" "agent work"
 }
 
+
+# The record is by commit too: a verify given one name (a bare sha, say) counts for another.
+test_accept_takes_a_commit_verified_under_another_name() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "agent work"
+    sync fetch >/dev/null; fake_sudo 0; PATH="$TEST_TMP/bin:$PATH" sync verify "$(g -C "$C" rev-parse HEAD)" >/dev/null
+    sync accept brief/x >/dev/null 2>&1; assert_eq "accepted" "$?" "0"
+    assert_eq "owner branch moved" "$(g -C "$W" log -1 --format=%s main)" "agent work"
+}
+test_accept_still_refuses_a_commit_nothing_verified() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "verified"
+    sync fetch >/dev/null; fake_sudo 0; PATH="$TEST_TMP/bin:$PATH" sync verify agent/brief/x >/dev/null
+    g -C "$C" commit -q --allow-empty -m "after verify"; sync fetch >/dev/null
+    out="$(sync accept brief/x 2>&1)"; assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "moved since verify"
+}
+test_fetch_lists_what_each_branch_adds() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "brief work"
+    out="$(sync fetch)"
+    assert_contains "names the branch" "$out" "New on agent/brief/x:"
+    assert_contains "and its commit" "$out" "brief work"
+    assert_not_contains "nothing new on the target" "$out" "New on agent/main:"
+}
 run_tests
