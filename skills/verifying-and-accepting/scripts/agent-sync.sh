@@ -9,6 +9,8 @@
 #                  inside the sandbox (never as you). Exit 0 passed; 10 the build or a suite failed or
 #                  timed out; 3 another verify of the project is running; 4 the sandbox could not
 #                  start; other: could not run (sudo refused, old launcher)
+#                  The whole output is kept in the state folder (verify-logs/, the newest 20); a
+#                  failure lists the failing tests by name ("failed_test_pattern" in the project).
 #                  --wait: queue behind a running verify of the project instead of exit 3 (says
 #                  so once, retries every CHARGEHAND_VERIFY_POLL_SEC, default 30), up to
 #                  CHARGEHAND_VERIFY_WAIT_MAX_SEC (default 7200), then exit 75. Prints
@@ -24,14 +26,15 @@
 set -euo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 [ "${1:-}" = --project ] && [ "$#" -ge 2 ] || { usage; exit 2; }
 project="$2"; shift 2
 cmd="${1:-}"; [ "$#" -gt 0 ] && shift
 repo="$(project_get "$project" owner_worktree)"
 target="$(project_get "$project" target_branch)"
 clone="$(project_get "$project" agent_clone)"
-verified="$HARNESS_STATE_DIR/$project/verified"
+verified="$HARNESS_STATE_DIR/$project/verified"        # by the name verify was given
+verified_sha="$HARNESS_STATE_DIR/$project/verified-sha"  # by commit
 cd "$repo"
 case "$cmd" in
 push)
@@ -42,11 +45,19 @@ fetch)
     # Two fetches into one repo (integrate.sh in the background plus yours) collide on the ref
     # locks about half the time, so they queue on one lock, held for the fetch only.
     mkdir -p "$HARNESS_STATE_DIR/$project"
+    refs() { git for-each-ref --format='%(refname:short) %(objectname)' refs/remotes/agent; }
+    mkdir -p "$HARNESS_STATE_DIR/$project"; snapshot="$(mktemp "$HARNESS_STATE_DIR/$project/refs.XXXXXX")"
     ( flock -w 120 9 || die "timed out waiting for another fetch of $project"
+      refs > "$snapshot"   # inside the lock: another fetch's moves are not this one's
       git fetch --no-tags --upload-pack="git -c safe.directory=$clone upload-pack" agent "+refs/heads/*:refs/remotes/agent/*"
     ) 9>"$HARNESS_STATE_DIR/$project/repo.lock"
-    echo; echo "New on agent/$target:"
-    { git log --oneline "$target..agent/$target" 2>/dev/null || true; } | agent_text ;;
+    # Each branch this fetch moved, with what it adds to the target.
+    { while read -r ref _; do
+          new="$(git log --oneline "$target..$ref" 2>/dev/null || true)"
+          if [ -n "$new" ]; then printf '\nNew on %s:\n%s\n' "$ref" "$new"
+          else printf '\nMoved, nothing beyond %s: %s\n' "$target" "$ref"; fi
+      done < <(grep -vxF -f "$snapshot" <(refs) || true); } | agent_text
+    rm -f "$snapshot" ;;
 diff)
     [ -n "${1:-}" ] || die "usage: agent-sync.sh --project $project diff <ref>"
     git --no-pager diff --no-color --no-ext-diff "$target...$1" | agent_text ;;
@@ -76,6 +87,18 @@ verify)
             printf '%s\n' "$line"
         done
     }
+    # The whole output is kept (the newest 20 logs); what follows the launcher's marker line is
+    # only kept, not shown.
+    logdir="$HARNESS_STATE_DIR/$project/verify-logs"; mkdir -p "$logdir"
+    log="$logdir/${sha:0:12}-$(date +%Y%m%dT%H%M%S)-$$.log"; : > "$log"
+    { ls -1t "$logdir"/*.log | tail -n +21 | xargs -r -d '\n' rm -f; } || true
+    keep_log() {
+        # The marker counts only with the key the launcher announced first (the first such line).
+        LC_ALL=C awk -v f="$log" '{ print >> f }
+            key == "" && /^chargehand: log key [0-9a-f]+$/ { key = $4; next }
+            key != "" && $0 == "=== chargehand: full output " key " ===" { hide = 1 }
+            !hide { print; fflush() }'
+    }
     poll="${CHARGEHAND_VERIFY_POLL_SEC:-30}"; deadline=$(( $(date +%s) + ${CHARGEHAND_VERIFY_WAIT_MAX_SEC:-7200} )); told=0
     if [ -n "$lane" ]; then
         valid_name "$project" || die "bad project name \"$project\""
@@ -94,10 +117,10 @@ verify)
             # Config values are passed as separate arguments, never through a shell string. The lane's
             # sshd runs the remote command through the lane user's shell; sha and project are validated.
             ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -- "$lane_ssh" .local/bin/chargehand-lane verify --project "$project" "$sha" 2>&1 \
-                | agent_text | announce_start || rc="${PIPESTATUS[0]}"   # runner output is agent-authored text
+                | agent_text | keep_log | announce_start || rc="${PIPESTATUS[0]}"   # runner output is agent-authored text
         else
         sudo -n -u "$(config_get agent_user opencode)" "$(config_get launcher /usr/local/bin/chargehand-sandbox)" \
-            --verify --project "$project" "$sha" 2>&1 | agent_text | announce_start || rc="${PIPESTATUS[0]}"   # test output is agent-authored text
+            --verify --project "$project" "$sha" 2>&1 | agent_text | keep_log | announce_start || rc="${PIPESTATUS[0]}"   # test output is agent-authored text
         fi
         [ "$rc" = 3 ] && [ "$wait" = 1 ] || break
         if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -106,6 +129,23 @@ verify)
         [ "$told" = 1 ] || { echo "chargehand: another verify of $project is running; waiting $(date +%H:%M)" >&2; told=1; }
         sleep "$poll"
     done
+    # A sandbox launcher older than these scripts sends only what its filter keeps.
+    if [ -z "$lane" ] && { [ "$rc" = 0 ] || [ "$rc" = 10 ]; } && ! grep -aqE '^chargehand: log key [0-9a-f]+$' "$log"; then
+        echo "chargehand: the log holds only the filtered output: re-run setup-agent-user.sh to update the launcher"
+    fi
+    # Named from the whole log, so an output filter can never hide them. A project whose tests
+    # print another form sets "failed_test_pattern" (an ERE matching the line).
+    if [ "$rc" = 10 ]; then
+        pattern="$(project_get "$project" failed_test_pattern '^[[:space:]]*Failed [^[:space:]]+ \[|^not ok |^FAILED |^--- FAIL: |^[[:space:]]+FAIL  ')"
+        failing="$(grep -aE -- "$pattern" "$log" | sed 's/^[[:space:]]*//' | awk '!seen[$0]++' || true)"
+        if [ -n "$failing" ]; then
+            count="$(wc -l <<<"$failing")"
+            echo "Failing tests (as the suites printed them):"
+            [ "$count" -le 50 ] || echo "  ($((count - 50)) earlier ones are in the log)"
+            tail -n 50 <<<"$failing" | sed 's/^/  /'
+        fi
+    fi
+    [ ! -s "$log" ] || echo "chargehand: full output: $log"
     case "$rc" in
         0) ;;
         10) echo "chargehand: verify FAILED: the build or a suite failed or timed out (see above)" >&2; exit 10 ;;
@@ -124,22 +164,26 @@ verify)
             echo "chargehand: verify not run: could not run the verification (launcher exit $rc: sudo refused, an out-of-date launcher or sudoers, or the sandbox/checkout failed; see above)" >&2; exit "$rc" ;;
     esac
     # Only a passing run is recorded: accept takes exactly this commit and nothing a later fetch brought.
-    mkdir -p "$verified"
+    mkdir -p "$verified" "$verified_sha"
     if [ -n "$lane" ]; then record_text="$sha lane=$lane"; else record_text="$sha"; fi
-    printf '%s\n' "$record_text" > "$verified/$(record_name "$ref")" ;;
+    printf '%s\n' "$record_text" > "$verified/$(record_name "$ref")"
+    printf '%s\n' "$record_text" > "$verified_sha/$sha" ;;
 accept)
     [ "$(git branch --show-current)" = "$target" ] || die "run accept with $target checked out in $repo"
     [ -z "$(git status --porcelain --untracked-files=no)" ] || die "$repo has uncommitted changes: set them aside (patch), accept, then re-apply"
     src="agent/${1:-$target}"
     record="$verified/$(record_name "$src")"
+    now="$(git rev-parse --verify -q "$src^{commit}" || true)"
+    # This exact commit, verified under any name.
+    [ -z "$now" ] || [ ! -s "$verified_sha/$now" ] || record="$verified_sha/$now"
     [ -s "$record" ] || die "$src is not verified: run verify $src first (only a passing verify counts)"
-    sha="$(<"$record")"; sha="${sha%% *}"; now="$(git rev-parse --verify "$src^{commit}")"
+    sha="$(<"$record")"; sha="${sha%% *}"
     [ "$now" = "$sha" ] || die "$src moved since verify ($sha verified, now $now): read the new commits, then verify again"
     git merge-base --is-ancestor "$target" "$sha" \
         || die "$src is not a fast-forward of $target: ask the agent to merge origin/$target into it, then fetch and verify again"
     # It is a fast-forward, so a failure now has another cause (untracked file in the way, index.lock ...): show git's text.
     merge_out="$(git merge --ff-only -q "$sha" 2>&1)" || die "merging $src into $target failed (it is a fast-forward; the cause is in $repo): $(agent_text <<<"$merge_out")"
-    rm -f "$record"
+    rm -f "$verified/$(record_name "$src")" "$verified_sha/$sha"
     git push -q agent-upstream "$target"
     # The owner's own brief/<tag> (a review/<tag>-<sha7> ref comes from it) is merged now: delete it.
     own="${src#agent/}"; own="$(sed -E 's|^review/(.+)-[0-9a-f]{7}$|brief/\1|' <<<"$own")"

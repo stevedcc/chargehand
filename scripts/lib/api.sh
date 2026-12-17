@@ -1,12 +1,13 @@
 # OpenCode server calls. Source after harness.sh.
 #
 # oc_api METHOD PATH [BODY_FILE]: prints the response body; returns curl's status (22 for a
-# non-2xx answer, 7 when the server is down). The password comes from config.json's
+# non-2xx answer, 7 when the server is down). BODY_FILE is the path of a file holding the body,
+# never the JSON text itself (status 2): write it with jq -n --rawfile ... > file. The password comes from config.json's
 # "server_password" in one of four forms (env, file, command, wrapper). In the first three it
 # reaches curl on stdin as a config line, never on a command line (server_url goes in with --url,
 # so a value starting with "-" is never read as an option); "wrapper" hands the call to a
 # token-substituting tool (e.g. a secret manager's "run" command), which then owns that exposure.
-# Wrapper calls queue on one lock; HARNESS_API_LOCK_WAIT (seconds, default 120) bounds the wait and
+# Wrapper calls, and the command form's password command, queue on one lock; HARNESS_API_LOCK_WAIT (seconds, default 120) bounds the wait and
 # a timeout returns 75 (watch.sh sets it below its poll interval).
 oc_api() {
     local method="$1" path="$2" body="${3:-}" url user kind pw
@@ -15,7 +16,10 @@ oc_api() {
     # The user goes into curl's config line too (below), escaped like the password.
     [[ "$user" != *[$'\n\r']* ]] || die "config.json: server_user contains a line break"
     local args=(-sS -f --max-time 30 -X "$method" -H 'Content-Type: application/json')
-    [ -n "$body" ] && args+=(--data-binary "@$body")
+    if [ -n "$body" ]; then
+        [ -f "$body" ] && [ -r "$body" ] || { echo "chargehand: oc_api: no readable file \"${body:0:80}\": the body is a file path, not JSON text" >&2; return 2; }
+        args+=(--data-binary "@$body")
+    fi
     kind="$(server_password_form)" || exit 2
     if [ "$kind" = wrapper ]; then
         local wrap tok; mapfile -t wrap < <(_server_password_json | jq -r '.wrapper[]'); tok="$(_server_password_json | jq -r .token)"
@@ -28,7 +32,9 @@ oc_api() {
         return
     fi
     # server_password_value refuses line breaks, which would end this config line.
-    pw="$(server_password_value)" || exit 2
+    local rc=0; pw="$(server_password_value)" || rc=$?
+    [ "$rc" -ne 75 ] || return 75   # the lock was not had in time: nothing was sent
+    [ "$rc" -eq 0 ] || exit 2
     pw="${pw//\\/\\\\}"; pw="${pw//\"/\\\"}"
     user="${user//\\/\\\\}"; user="${user//\"/\\\"}"
     printf 'user = "%s:%s"\n' "$user" "$pw" | curl -K - "${args[@]}" --url "$url"
@@ -72,8 +78,13 @@ server_password_value() {
             [ "$(stat -c '%a %u' "$f")" = "600 $(id -u)" ] || die "server_password: $f must be mode 600 and yours"
             pw="$(<"$f")" ;;
         command)
-            local cmd; mapfile -t cmd < <(jq -r '.command[]' <<<"$form")
-            pw="$("${cmd[@]}")" || die "server_password: the command failed" ;;
+            local cmd rc=0; mapfile -t cmd < <(jq -r '.command[]' <<<"$form")
+            # A command may unlock a hardware vault, which fails when two calls overlap: the API
+            # lock, as for the wrapper form. 9>&-: nothing it starts keeps the lock.
+            mkdir -p "$HARNESS_STATE_DIR"
+            pw="$( { flock -w "${HARNESS_API_LOCK_WAIT:-120}" 9 || exit 75; "${cmd[@]}" 9>&- || exit 1; } 9>"$HARNESS_STATE_DIR/api.lock")" || rc=$?
+            if [ "$rc" -eq 75 ]; then echo "chargehand: timed out waiting for the API lock" >&2; exit 75; fi
+            [ "$rc" -eq 0 ] || die "server_password: the command failed" ;;
         wrapper) die "server_password: the wrapper form has no value to read (the wrapper substitutes it into a command)" ;;
     esac
     [[ "$pw" != *[$'\n\r']* ]] || die "server_password: the value contains a line break"
@@ -152,4 +163,55 @@ oc_busy_session_ids() {
 # (not verified against a real server).
 oc_newest_first() {
     jq -c 'if (.data | type) == "array" then .data |= sort_by(-(.time.created // 0 | tonumber? // 0)) else . end'
+}
+
+# oc_final_text: the text parts of the newest assistant reply since the last prompt, from a
+# message-list response on stdin (any order), joined by newlines; empty when there is none.
+# An assistant message carries its parts in "content" ({type: "text", text}, "reasoning", "tool"),
+# per OpenCode's Session.Message.Assistant schema (read from the binary, not checked live).
+oc_final_text() {
+    oc_newest_first | jq -r '.data | if type == "array" then . else [] end
+        | (map(.type) | index("user")) as $u | .[0:$u]
+        | map(select(.type == "assistant")) | first // {}
+        | [(.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
+}
+
+# oc_reply_text: the text parts of every assistant message since the last prompt, oldest first,
+# joined by newlines: a whole reply even when tool calls split it over several messages (a review
+# report that checked a file midway). Empty when there is none.
+oc_reply_text() {
+    oc_newest_first | jq -r '.data | if type == "array" then . else [] end
+        | (map(.type) | index("user")) as $u | .[0:$u]
+        | map(select(.type == "assistant")) | reverse
+        | [.[] | (.content // [])[]? | select(.type == "text") | .text // empty] | join("\n")'
+}
+
+# oc_has_tool_calls_as_text: whether the text on stdin holds a tool call written as text (a model
+# that wrote its calls instead of making them, seen with MiMo): a "<tool_call>" tag followed, after
+# white space, by "{", "</tool_call>" or the end of the text (cut off there). A report that merely quotes the tag in prose does not count.
+oc_has_tool_calls_as_text() {
+    # The pattern sits in a variable: unquoted there, "<" and ">" are plain characters (a "\<" in
+    # the [[ ]] itself reads like GNU's word anchor, though bash quotes it to a literal).
+    local text re='<tool_call>[[:space:]]*([{]|</tool_call>|$)'; text="$(cat)"
+    [[ "$text" =~ $re ]]
+}
+
+# oc_require_project_mounted PROJECT: die when the server start-server.sh started (server.pid,
+# PID and start time) is running but began before PROJECT's root-owned settings were installed
+# ($CHARGEHAND_ETC, default /etc/chargehand, <project>.env): the launcher collects the projects
+# it mounts when the server starts, so that server has no (or an outdated) mount of the project's
+# clone. Without a live server.pid it says nothing (no server of start-server.sh's to judge).
+oc_require_project_mounted() {
+    local pidf="$HARNESS_STATE_DIR/server.pid" env="${CHARGEHAND_ETC:-/etc/chargehand}/$1.env" pid st now_st btime tck started
+    [ -f "$pidf" ] || return 0
+    { read -r pid; read -r st; } < "$pidf" || return 0
+    [[ "$pid" =~ ^[0-9]+$ && "$st" =~ ^[0-9]+$ ]] || return 0
+    now_st="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" || return 0
+    [ "$now_st" = "$st" ] || return 0
+    [ -f "$env" ] || die "project $1 is not set up for the sandbox ($env missing): run setup-agent-user.sh --project $1, then restart the OpenCode server (start-server.sh)"
+    btime="$(awk '$1 == "btime" {print $2}' /proc/stat)"; tck="$(getconf CLK_TCK)"
+    started=$(( btime + st / tck ))
+    if [ "$(stat -c %Y "$env")" -gt "$started" ]; then
+        die "the OpenCode server started before project $1 was set up (or set up again): it does not mount that project's clone as installed now; restart it (Ctrl-C in its terminal, then start-server.sh) and launch again"
+    fi
 }
