@@ -3,6 +3,9 @@
 # Usage: watch.sh --project <name> [--max-min N (115)] [--stall-min M (15)] <tag>...
 # Start it with Claude Code's run_in_background, never with "&". Exit codes:
 #   0 a brief went idle           1 timeout, nothing happened      2 usage error
+# Idle means the whole tree: the brief's session has ended its turn (time.busy not later than
+# time.idle) with a final reply, no subagent session is working, and none finished less than
+# WATCH_SETTLE_SECONDS (60) ago, after it (its result is still on the way).
 #   4 a permission is pending      5 a question (form) is pending
 #   6 a subagent session ended in an error (each error is reported once)
 #   7 no new message anywhere in a brief for M minutes            8 the server stopped answering, or the API lock stayed taken 5 polls
@@ -39,7 +42,8 @@ done
 poll="${WATCH_POLL_SECONDS:-60}"
 max="${WATCH_MAX_SECONDS:-$((max_min * 60))}"
 stall="${WATCH_STALL_SECONDS:-$((stall_min * 60))}"
-declare -A root dirs lastupd childnew blind foreign
+[[ "${WATCH_SETTLE_SECONDS:-60}" =~ ^[0-9]+$ ]] || die "WATCH_SETTLE_SECONDS must be a number of seconds"
+declare -A root dirs lastupd childnew blind foreign waited
 msglimit="${WATCH_MESSAGE_LIMIT:-50}"
 octags=() cltags=()
 for tag in "${tags[@]}"; do
@@ -92,7 +96,7 @@ check_claude() {
     [ -n "$sum" ] || sum='{"nres":0,"res":null,"at":0,"last":""}'
     nres="$(jq -r .nres <<<"$sum")"; last="$(jq -r .last <<<"$sum")"; from=$(( $(jq -r .at <<<"$sum") + 1 ))
     res="$(jq -c '.res // empty' <<<"$sum")"
-    nsent="$(wc -l < "$d/sent.jsonl" 2>/dev/null || echo 0)"; [ "$nsent" -ge 1 ] || nsent=1
+    nsent=0; [ ! -f "$d/sent.jsonl" ] || nsent="$(wc -l < "$d/sent.jsonl")"; [ "$nsent" -ge 1 ] || nsent=1
     idle=0; [ "$last" = result ] && [ "$nres" -ge "$nsent" ] && idle=1
     # A turn that ended with a success result recovered from whatever went wrong on the way (a
     # rejected rate-limit event it waited out, a retry that then worked): its errors do not count.
@@ -151,6 +155,37 @@ check_claude() {
     fi
     age=$(( $(date +%s) - $(stat -c %Y "$f") ))
     if [ "$age" -ge "$stall" ]; then say "$tag STALLED: no new stream line for $(( age / 60 )) min"; exit 7; fi
+}
+
+# has_verdict LABEL: whether the reply on stdin ends with "LABEL: yes" or "LABEL: no": on one of its
+# last 5 non-empty lines, or as the label alone on one and the bare answer on the next. "yes or no"
+# and "yes/no" are the instruction quoted, not an answer.
+has_verdict() {
+    local want="$1" lines
+    lines="$(grep -v '^[[:space:]]*$' | tail -n 5)"
+    grep -viE "(yes|no)[*_ ]*(or|/)[*_ ]*(yes|no)" <<<"$lines" \
+        | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)([^[:alnum:]/]|$)" >/dev/null && return 0
+    awk -v w="${want,,}" '
+        { l = tolower($0) }
+        label && l ~ /^[^[:alnum:]]*(yes|no)[^[:alnum:]]*$/ { found = 1 }
+        { i = index(l, w); label = i && substr(l, i + length(w)) !~ /[[:alnum:]]/ }
+        END { exit !found }' <<<"$lines"
+}
+# waiting TAG WHY: say why an idle brief is not reported yet, once until the reason changes.
+waiting() { [ "${waited[$1]:-}" = "$2" ] || { waited[$1]="$2"; say "$1 waiting: $2"; }; }
+# busy_count ID...: how many of those sessions have a turn under way, by the session list ($all).
+busy_count() {
+    jq -r --args '[.data[]? | select(.id as $i | $ARGS.positional | index($i))
+        | select((.time.busy // 0 | tonumber? // 0) > (.time.idle // 0 | tonumber? // 0))] | length' "$@" <<<"$all"
+}
+# just_finished ROOT CHILD...: how many of the children ended their turn after ROOT ended its own,
+# less than WATCH_SETTLE_SECONDS (60) ago.
+just_finished() {
+    jq -r --arg r "$1" --argjson since $(( ($(date +%s) - ${WATCH_SETTLE_SECONDS:-60}) * 1000 )) --args '
+        def idle: .time.idle // 0 | tonumber? // 0;
+        ([.data[]? | select(.id == $r) | idle] | first // 0) as $root
+        | [.data[]? | select(.id as $i | $ARGS.positional | index($i))
+           | select(idle > $root and idle > $since)] | length' "${@:2}" <<<"$all"
 }
 
 while :; do
@@ -227,6 +262,9 @@ while :; do
                                  at: ((.time.created / 1000) | floor | todate)}' <<<"$msgs")"
                 idle="$(jq -r '.data | (map(.type) | index("user")) as $u | .[0:$u]
                                | map(select(.type == "idle")) | first | .outcome // empty' <<<"$msgs")"
+                # A turn under way: time.busy later than time.idle (the newest idle message is then an
+                # earlier turn's, e.g. a second prompt on a review session).
+                [ "$(busy_count "$r")" -eq 0 ] || idle=
                 if [ -n "$rerr" ]; then
                     id="$(jq -r .id <<<"$rerr")"
                     if [ -n "$idle" ] || ! grep -qxF "$id" "${dirs[$tag]}/seen-errors" 2>/dev/null; then
@@ -242,8 +280,22 @@ while :; do
                     fi
                     case "$idle" in
                         succeeded|success|completed)
+                            # Idle only when the whole tree is (#11): the last reply is final, no
+                            # subagent session works, and none finished so recently that the brief's
+                            # session has not yet taken up its result.
+                            # Each "continue" here goes on to this tree's subagent sessions: their errors
+                            # still count while the brief waits.
+                            if [ "$(jq -r '.data | (map(.type) | index("user")) as $u | .[0:$u]
+                                  | map(select(.type == "assistant")) | first | .finish // empty' <<<"$msgs")" = tool-calls ]; then
+                                waiting "$tag" "the last reply ended in tool calls and no turn is under way; a follow-up is expected"; continue
+                            fi
+                            n="$(busy_count "${tree[@]:1}")"
+                            if [ "$n" -gt 0 ]; then
+                                waiting "$tag" "the brief's session is idle, but $n subagent session(s) still work"; continue
+                            fi
+                            [ "$(just_finished "$r" "${tree[@]:1}")" -eq 0 ] || continue
                             want="$(cat "${dirs[$tag]}/verdict" 2>/dev/null || true)"
-                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | tr '\n' ' ' | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)([^[:alnum:]/]|$)" >/dev/null; then
+                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | has_verdict "$want"; then
                                 say "$tag NO VERDICT (idle, outcome=$idle): the reply has no \"$want: yes/no\" line; ask the session for the rest of its report"; exit 11
                             fi
                             say "$tag IDLE: outcome=$idle"; exit 0 ;;

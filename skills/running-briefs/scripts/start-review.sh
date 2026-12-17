@@ -174,11 +174,11 @@ if [ -n "$refetch" ]; then
     # As in cross-review.sh: after these the prompt did not arrive; any other failure may have.
     case "$rc" in 22|7|2|75) rm -f "$dir/refetch.sending" ;; esac
     jq -e '.data.id' <<<"$resp" >/dev/null 2>&1 \
-        || die "sending the fetch request to review session $sid failed"
-    rm -f "$dir/refetch.sending"
+        || die "sending the fetch request to review session $sid failed${rereview:+ (if $dir/refetch.sending exists, it may have arrived: run again for how to check)}"
     record_verdict
     [ -z "$rereview" ] || printf '%s\n' "$ref" > "$dir/reviewed-ref.txt"
     printf '%s\n' "$ref" > "$dir/review-ref.txt"
+    rm -f "$dir/refetch.sending"   # last: a crash before here must not let it be sent twice
     verify_hint
     echo "refetch $sid"
     exit 0

@@ -36,7 +36,7 @@ brief_detail_check() {
         line="$(grep -m1 -iE '^[[:space:]]*([-+*>#]+[[:space:]]*)?[*_]*details?[*_]*[[:space:]]*:' <<<"$text" || true)"
         [ -z "$line" ] || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\" at the start of its own line, or reword the line if it declares no level"
         level=full
-        echo "chargehand: warning: the brief has no \"Detail:\" line above its first \"## \": treated as full" >&2
+        echo "chargehand: warning: the brief has no \"Detail:\" line above its first \"##\" or deeper heading: treated as full" >&2
     else
         level="$(_detail_value "$line")"
         _detail_rank "$level" >/dev/null || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\""

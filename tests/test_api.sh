@@ -163,4 +163,20 @@ test_post_body_that_is_not_a_file_says_so() {
     assert_contains "says why" "$out" "the body is a file path, not JSON text"
     assert_eq "nothing sent" "$(requests)" ""
 }
+
+test_a_body_that_is_no_regular_file_is_refused() {
+    start_api
+    mkdir "$TEST_TMP/d"; mkfifo "$TEST_TMP/p"
+    if [ -d "$TEST_TMP/d" ] && [ -p "$TEST_TMP/p" ]; then ok "a folder and a FIFO to try"; else fail "a folder and a FIFO to try"; fi
+    for b in "$TEST_TMP/d" "$TEST_TMP/p" /dev/null; do
+        out="$(timeout 10 bash -c '. "$0/scripts/lib/harness.sh"; . "$0/scripts/lib/api.sh"; oc_api POST /x "$1"' "$HARNESS_ROOT" "$b" 2>&1)"
+        assert_eq "refused: ${b##*/}" "$?" "2"
+    done
+}
+test_a_reply_cut_off_at_a_bare_tag_is_tool_calls_as_text() {
+    . "$HARNESS_ROOT/scripts/lib/harness.sh"; . "$HARNESS_ROOT/scripts/lib/api.sh"
+    printf 'Next I check the file.\n<tool_call>\n\n' | oc_has_tool_calls_as_text; assert_eq "ends at the tag" "$?" "0"
+    echo 'It exits 9 when the text holds <tool_call> followed by a call.' | oc_has_tool_calls_as_text; assert_eq "prose" "$?" "1"
+    echo 'The tag is `<tool_call>`' | oc_has_tool_calls_as_text; assert_eq "quoted at the end" "$?" "1"
+}
 run_tests

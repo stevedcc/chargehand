@@ -339,4 +339,17 @@ test_collect_prompt_must_be_newer_than_the_sent_one() {
     out="$(cross --collect --prompt u1 2>&1)"; assert_eq "older prompt refused" "$?" "2"
     assert_contains "says why" "$out" "older than"
 }
+
+test_a_send_recovered_by_hand_drops_the_old_verdict_expectation() {
+    setup_two; local d="$HARNESS_STATE_DIR/demo/briefs/07a-review"
+    printf '%s\n' "$REP_A" > "$d/report.md"; echo u1 > "$d/cross.sent"; echo "Ready to merge" > "$d/verdict"
+    cross >/dev/null 2>&1; assert_eq "exit 0" "$?" "0"
+    if [ -e "$d/verdict" ]; then fail "verdict expectation removed"; else ok "verdict expectation removed"; fi
+}
+test_a_full_sha_is_the_same_tip_as_its_short_form() {
+    setup_two; cross >/dev/null 2>&1
+    out="$(cross --tip abc1234def5678abc1234def5678abc1234def56 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_not_contains "same exchange" "$out" "moved to"
+    if ls -d "$HARNESS_STATE_DIR"/demo/briefs/07a-review/round-* >/dev/null 2>&1; then fail "nothing moved"; else ok "nothing moved"; fi
+}
 run_tests

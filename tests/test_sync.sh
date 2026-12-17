@@ -268,4 +268,37 @@ test_accept_reads_a_lane_record() {
     assert_eq "owner branch moved" "$(g -C "$W" log -1 --format=%s main)" "agent work"
 }
 
+
+# The record is by commit too: a verify given one name (a bare sha, say) counts for another.
+test_accept_takes_a_commit_verified_under_another_name() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "agent work"
+    sync fetch >/dev/null; fake_sudo 0; PATH="$TEST_TMP/bin:$PATH" sync verify "$(g -C "$C" rev-parse HEAD)" >/dev/null
+    sync accept brief/x >/dev/null 2>&1; assert_eq "accepted" "$?" "0"
+    assert_eq "owner branch moved" "$(g -C "$W" log -1 --format=%s main)" "agent work"
+}
+test_accept_still_refuses_a_commit_nothing_verified() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "verified"
+    sync fetch >/dev/null; fake_sudo 0; PATH="$TEST_TMP/bin:$PATH" sync verify agent/brief/x >/dev/null
+    g -C "$C" commit -q --allow-empty -m "after verify"; sync fetch >/dev/null
+    out="$(sync accept brief/x 2>&1)"; assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "moved since verify"
+}
+test_fetch_lists_what_each_branch_adds() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "brief work"
+    out="$(sync fetch)"
+    assert_contains "names the branch" "$out" "New on agent/brief/x:"
+    assert_contains "and its commit" "$out" "brief work"
+    assert_not_contains "nothing new on the target" "$out" "New on agent/main:"
+}
+
+test_a_verify_that_does_not_pass_records_no_commit() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "work"
+    sync fetch >/dev/null 2>&1
+    for rc in 3 10; do fake_sudo $rc; PATH="$TEST_TMP/bin:$PATH" sync verify agent/brief/x >/dev/null 2>&1; done
+    assert_eq "nothing recorded by commit" "$(ls "$HARNESS_STATE_DIR/demo/verified-sha" 2>/dev/null | wc -l)" "0"
+    sync accept brief/x >/dev/null 2>&1; assert_eq "not accepted" "$?" "2"
+}
+test_fetch_says_when_a_branch_moved_with_nothing_new() {
+    repos; g -C "$C" checkout -q -b brief/x
+    out="$(sync fetch 2>/dev/null)"; assert_contains "named" "$out" "Moved, nothing beyond main: agent/brief/x"
+}
 run_tests

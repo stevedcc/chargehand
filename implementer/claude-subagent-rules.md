@@ -55,7 +55,8 @@ apply instead**.
   compile, add a stub with the old behaviour first, so that the test can fail.
 - **Never `git stash` to set work aside**, with or without a message (it is easy to lose or to
   apply in the wrong place): make a WIP commit, leave it in the history, and name it in your report.
-- **Partial staging:** check `git diff --cached --stat` before committing. Never
+- **Staged differs from the file:** before committing, check `git diff --cached --stat` (what will
+  go in) and `git diff --stat` (whether files changed since). Never
   `git commit -- <paths>` when what you staged differs from the file (partial staging, or an edit
   since): it commits the file as it is now and ignores what you staged. Commit from the index then (`git commit -F <msg>`), even where AGENTS.md
   asks for a path list.

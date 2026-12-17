@@ -31,7 +31,8 @@ cmd="${1:-}"; [ "$#" -gt 0 ] && shift
 repo="$(project_get "$project" owner_worktree)"
 target="$(project_get "$project" target_branch)"
 clone="$(project_get "$project" agent_clone)"
-verified="$HARNESS_STATE_DIR/$project/verified"
+verified="$HARNESS_STATE_DIR/$project/verified"        # by the name verify was given
+verified_sha="$HARNESS_STATE_DIR/$project/verified-sha"  # by commit
 cd "$repo"
 case "$cmd" in
 push)
@@ -42,11 +43,19 @@ fetch)
     # Two fetches into one repo (integrate.sh in the background plus yours) collide on the ref
     # locks about half the time, so they queue on one lock, held for the fetch only.
     mkdir -p "$HARNESS_STATE_DIR/$project"
+    refs() { git for-each-ref --format='%(refname:short) %(objectname)' refs/remotes/agent; }
+    mkdir -p "$HARNESS_STATE_DIR/$project"; snapshot="$(mktemp "$HARNESS_STATE_DIR/$project/refs.XXXXXX")"
     ( flock -w 120 9 || die "timed out waiting for another fetch of $project"
+      refs > "$snapshot"   # inside the lock: another fetch's moves are not this one's
       git fetch --no-tags --upload-pack="git -c safe.directory=$clone upload-pack" agent "+refs/heads/*:refs/remotes/agent/*"
     ) 9>"$HARNESS_STATE_DIR/$project/repo.lock"
-    echo; echo "New on agent/$target:"
-    { git log --oneline "$target..agent/$target" 2>/dev/null || true; } | agent_text ;;
+    # Each branch this fetch moved, with what it adds to the target.
+    { while read -r ref _; do
+          new="$(git log --oneline "$target..$ref" 2>/dev/null || true)"
+          if [ -n "$new" ]; then printf '\nNew on %s:\n%s\n' "$ref" "$new"
+          else printf '\nMoved, nothing beyond %s: %s\n' "$target" "$ref"; fi
+      done < <(grep -vxF -f "$snapshot" <(refs) || true); } | agent_text
+    rm -f "$snapshot" ;;
 diff)
     [ -n "${1:-}" ] || die "usage: agent-sync.sh --project $project diff <ref>"
     git --no-pager diff --no-color --no-ext-diff "$target...$1" | agent_text ;;
@@ -124,22 +133,26 @@ verify)
             echo "chargehand: verify not run: could not run the verification (launcher exit $rc: sudo refused, an out-of-date launcher or sudoers, or the sandbox/checkout failed; see above)" >&2; exit "$rc" ;;
     esac
     # Only a passing run is recorded: accept takes exactly this commit and nothing a later fetch brought.
-    mkdir -p "$verified"
+    mkdir -p "$verified" "$verified_sha"
     if [ -n "$lane" ]; then record_text="$sha lane=$lane"; else record_text="$sha"; fi
-    printf '%s\n' "$record_text" > "$verified/$(record_name "$ref")" ;;
+    printf '%s\n' "$record_text" > "$verified/$(record_name "$ref")"
+    printf '%s\n' "$record_text" > "$verified_sha/$sha" ;;
 accept)
     [ "$(git branch --show-current)" = "$target" ] || die "run accept with $target checked out in $repo"
     [ -z "$(git status --porcelain --untracked-files=no)" ] || die "$repo has uncommitted changes: set them aside (patch), accept, then re-apply"
     src="agent/${1:-$target}"
     record="$verified/$(record_name "$src")"
+    now="$(git rev-parse --verify -q "$src^{commit}" || true)"
+    # This exact commit, verified under any name.
+    [ -z "$now" ] || [ ! -s "$verified_sha/$now" ] || record="$verified_sha/$now"
     [ -s "$record" ] || die "$src is not verified: run verify $src first (only a passing verify counts)"
-    sha="$(<"$record")"; sha="${sha%% *}"; now="$(git rev-parse --verify "$src^{commit}")"
+    sha="$(<"$record")"; sha="${sha%% *}"
     [ "$now" = "$sha" ] || die "$src moved since verify ($sha verified, now $now): read the new commits, then verify again"
     git merge-base --is-ancestor "$target" "$sha" \
         || die "$src is not a fast-forward of $target: ask the agent to merge origin/$target into it, then fetch and verify again"
     # It is a fast-forward, so a failure now has another cause (untracked file in the way, index.lock ...): show git's text.
     merge_out="$(git merge --ff-only -q "$sha" 2>&1)" || die "merging $src into $target failed (it is a fast-forward; the cause is in $repo): $(agent_text <<<"$merge_out")"
-    rm -f "$record"
+    rm -f "$verified/$(record_name "$src")" "$verified_sha/$sha"
     git push -q agent-upstream "$target"
     # The owner's own brief/<tag> (a review/<tag>-<sha7> ref comes from it) is merged now: delete it.
     own="${src#agent/}"; own="$(sed -E 's|^review/(.+)-[0-9a-f]{7}$|brief/\1|' <<<"$own")"
