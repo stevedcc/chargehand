@@ -187,13 +187,19 @@ test_send_refuses_bad_use() {
 test_a_write_the_run_does_not_take_marks_the_channel_broken() {
     setup_project
     FAKE_SLEEP=30 start >/dev/null 2>&1; assert_eq "launch: exit 0" "$?" "0"
+    # The fake run reads only its first line: wait for that, or a head still reading takes more.
+    for _ in $(seq 100); do [ -s "$TEST_TMP/first.message" ] && break; sleep 0.1; done
+    if [ -s "$TEST_TMP/first.message" ]; then ok "the fake read its first line"; else fail "the fake read its first line"; fi
     m="$(head -c 40000 /dev/zero | tr '\0' a)"
     CLAUDE_SEND_TIMEOUT=2 send --text "$m" >/dev/null 2>&1; assert_eq "first fits in the pipe" "$?" "0"
-    out="$(CLAUDE_SEND_TIMEOUT=2 send --text "$m" 2>&1)"; assert_eq "second: the run does not read, exit 2" "$?" "2"
+    # How many fit depends on the system: a pipe holds 64 KiB, and uutils cat enlarges it to 1 MiB.
+    whole=2   # the launch message and the first
+    for _ in $(seq 40); do out="$(CLAUDE_SEND_TIMEOUT=2 send --text "$m" 2>&1)"; rc=$?; [ "$rc" -eq 0 ] || break; whole=$((whole + 1)); done
+    assert_eq "the run does not read: exit 2 in the end" "$rc" "2"
     assert_contains "says broken" "$out" "marked broken"
     if [ -e "$(D)/broken" ]; then ok "broken recorded"; else fail "broken recorded"; fi
     out="$(send --text small 2>&1)"; assert_eq "nothing more is sent" "$?" "2"; assert_contains "says why" "$out" "channel is broken"
-    assert_eq "only what went whole is recorded" "$(wc -l < "$(D)/sent.jsonl")" "2"
+    assert_eq "only what went whole is recorded" "$(wc -l < "$(D)/sent.jsonl")" "$whole"
     send --stop >/dev/null 2>&1
     { read -r pid; read -r _; } < "$(D)/claude.pid"; kill "$pid" 2>/dev/null; wait_gone "$pid"
     # The documented recovery: --stop, then resume. The new run has a new channel.
@@ -227,9 +233,27 @@ test_send_refuses_a_swapped_fifo_and_a_dead_holder() {
 }
 test_a_run_that_dies_before_its_launch_message_is_reported() {
     setup_project; echo 'not json' > "$TEST_TMP/stream"
+    # Whether the fake has exited by the time of the send would be a race: hold the launcher where it
+    # records the holder (input.pid, just before the send) until the run is gone, for at most 5 s (less than the fake's own 10 s read, so only an early exit ends in time).
+    cat > "$TEST_TMP/bin/mv" <<'XEOF'
+#!/usr/bin/env bash
+case "${@: -1}" in */input.pid)
+    read -r pid < "$(dirname "${@: -1}")/claude.pid"
+    for _ in $(seq 100); do [ -e "/proc/$pid" ] || break; sleep 0.05; done ;;
+esac
+PATH="${PATH#*:}" exec mv "$@"
+XEOF
+    chmod +x "$TEST_TMP/bin/mv"
     out="$(FAKE_EXIT_EARLY=1 start 2>&1)"; assert_eq "exit 2" "$?" "2"
     assert_contains "the message did not arrive" "$out" "the launch message did not reach the run"
+    assert_contains "because the run is gone" "$out" "the run is not going"
     assert_contains "and why the run ended" "$out" "the run ended without its launch message"
+}
+test_a_launch_message_that_cannot_be_sent_ends_the_run() {
+    setup_project; echo 'not json' > "$TEST_TMP/stream"
+    out="$(CLAUDE_MESSAGE_MAX=10 start 2>&1)"; assert_eq "exit 2" "$?" "2"
+    assert_contains "says why" "$out" "the message is too long"
+    assert_contains "and that the run ended" "$out" "the run ended without its launch message"
 }
 test_resume_keeps_the_earlier_runs_messages() {
     setup_project

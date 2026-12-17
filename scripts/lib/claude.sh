@@ -42,7 +42,8 @@ claude_hold() {
     ( umask 077; printf '%s\n%s\n' "$hp" "${hst:-gone}" > "$1/input.pid.$$" ) && mv -f "$1/input.pid.$$" "$1/input.pid"
 }
 
-# CLAUDE_MESSAGE_MAX: the longest message line claude_send writes (bytes), under a pipe's 64 KiB.
+# CLAUDE_MESSAGE_MAX: the longest message line claude_send writes (bytes), under a pipe's 64 KiB
+# (some systems' cat enlarges the pipe; the bound then still holds).
 # CLAUDE_SEND_TIMEOUT: how long a write may wait for the run to read (seconds).
 : "${CLAUDE_MESSAGE_MAX:=49152}"
 : "${CLAUDE_SEND_TIMEOUT:=60}"
