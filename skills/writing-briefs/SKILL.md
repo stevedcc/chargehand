@@ -13,6 +13,7 @@ what it says, so every number in it must be right.
 ## Shape
 ```
 # Brief <id>: <outcome>
+Detail: light|full
 Read AGENTS.md first. One commit per item, TDD, break-it-once, E2E twice at the end, final review.
 ## Item 1: <one outcome>
   What is wrong now (evidence: screenshot, measured value, file:line).
@@ -21,6 +22,21 @@ Read AGENTS.md first. One commit per item, TDD, break-it-once, E2E twice at the 
 ## Item 2 ...
 ## Out of scope
 ```
+
+## Detail: light or full
+`models.sh --project <p>` shows what each implementer needs (models.json's `brief_detail`; no
+entry means full). Say which you wrote in a `Detail:` line above the first `## `. The launchers
+refuse a brief lighter than the implementer needs (`--force` overrides) and warn about a heavier
+one, also on `--resume` with a fallback model, so a light brief's fallback must take light briefs
+too or the resume needs `--force`.
+- **full**: the design is decided, with exact values (the shape above).
+- **light**: each item gives the outcome, the owner's decisions, the constraints and the
+  acceptance rows; how to build it is the implementer's. Every rule needs a test row for the case
+  most likely to be got wrong, not just the outcome: a row for the easy case only gets that case
+  tested and the other one missed.
+
+You may raise the level, never lower it: write full detail, whoever implements it, where the exact
+value matters (layout sizes, anything touching secrets).
 
 ## Rules
 - **Work numbers out, never estimate.** Viewports: CSS px = physical px ÷ scaling

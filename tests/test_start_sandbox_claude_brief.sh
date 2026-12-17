@@ -251,4 +251,15 @@ test_a_refused_launch_message_never_leaves_a_run_stuck() {
     if [ -e "/proc/$pid" ]; then fail "the late-opening run reached end-of-input and ended"; kill "$pid"; else ok "the late-opening run reached end-of-input and ended"; fi
     assert_eq "it read nothing" "$(wc -c < "$TEST_TMP/all.messages")" "0"
 }
+
+test_the_brief_detail_level_is_checked() {
+    setup_project; g -C "$HOME/repo" switch -q brief/07a; printf '# Brief\nDetail: light\n' > "$HOME/repo/docs/07a.md"
+    g -C "$HOME/repo" commit -q -am light; g -C "$HOME/repo" switch -q main
+    out="$(start --dry-run 2>&1)"; assert_eq "refused" "$?" "2"
+    assert_contains "says why" "$out" "the brief is light but claude-sandbox/opus needs full"
+    out="$(start --dry-run --force 2>&1)"; assert_eq "forced" "$?" "0"
+    write_models "$(jq '.brief_detail = {"claude-sandbox/opus": "light"}' <<<"$MODELS")"
+    out="$(start --dry-run 2>&1)"; assert_eq "a light implementer" "$?" "0"
+    assert_not_contains "no warning" "$out" "chargehand: warning: the brief is"
+}
 run_tests

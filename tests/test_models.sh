@@ -215,4 +215,14 @@ test_claude_sandbox_reviewer_family_and_model_name() {
     out="$(HARNESS_TODAY=2026-10-10 models_check "$(models_effective p)" '{}')"
     assert_contains "engines mixed in one list" "$out" "mixes the claude-sandbox engine with OpenCode models"
 }
+
+test_brief_detail_levels() {
+    write_models "$(jq '.brief_detail = {"xm/mimo-v2.6-pro": "light"}' <<<"$MODELS")"; write_project p '{}'
+    out="$(HARNESS_TODAY=2026-10-10 script --project p)"; assert_eq "exit 0" "$?" "0"
+    assert_contains "each implementer's level, missing reads as full" "$out" \
+        'Brief detail: `xm/mimo-v2.6-pro` light; `go/mimo-v2.6-pro` full'
+    write_models "$(jq '.brief_detail = {"xm/mimo-v2.6-pro": "lite"}' <<<"$MODELS")"
+    out="$(HARNESS_TODAY=2026-10-10 script --project p)"; assert_eq "a bad level is a problem" "$?" "3"
+    assert_contains "says which" "$out" 'brief_detail xm/mimo-v2.6-pro: "lite" is not light or full'
+}
 run_tests

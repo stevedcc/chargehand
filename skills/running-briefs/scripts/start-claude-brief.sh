@@ -4,21 +4,27 @@
 # .superpowers/ out of git, and print the filled prompt (implementer/claude-implementer.md) on
 # stdout. It cannot start the subagent: pass the printed prompt to Claude Code's Agent tool.
 # Usage: start-claude-brief.sh --project <name> --tag <tag> --brief <path in repo> [--first-instance K]
+#        [--model <key>] [--force]
+# --model: the subagent's model as models.json's brief_detail names it (e.g. claude-subagent/opus),
+# to check the brief's "Detail:" line against; --force launches a brief lighter than it needs.
 # --first-instance K: the E2E instances K..K+n-1 the subagent may use (required if the project has an
 # e2e_command). stderr gets the worktree and the review base (pass it as --base to start-review.sh).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
+. "$HARNESS_ROOT/scripts/lib/models.sh"
 
-project= tag= brief= first=
+project= tag= brief= first= model= force=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
         --tag) tag="$2"; shift 2 ;;
         --brief) brief="$2"; shift 2 ;;
         --first-instance) first="$2"; shift 2 ;;
-        -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --model) model="$2"; shift 2 ;;
+        --force) force=1; shift ;;
+        -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -31,6 +37,7 @@ if ! git -C "$repo" cat-file -e "refs/heads/brief/$tag:$brief" 2>/dev/null; then
         || die "no brief $brief committed in $repo: commit it on brief/$tag (created from $target) first"
     echo "chargehand: warning: brief $brief is on $target, not on its own brief/$tag commit; launching from the target" >&2
 fi
+brief_detail_check "$model" "$repo" "$tag" "$target" "$brief" "$force"
 git -C "$repo" rev-parse -q --verify "refs/heads/brief/$tag" >/dev/null || git -C "$repo" branch "brief/$tag" "$target"
 
 e2e="$(project_get "$project" e2e_command "")"

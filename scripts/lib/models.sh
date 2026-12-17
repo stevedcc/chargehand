@@ -2,6 +2,45 @@
 # per-brief role=provider/model overrides. Source after harness.sh.
 ROLES=(implementer task_review final_review low_level)
 
+# How much of the "how" a brief must decide, per implementer model: models.json's "brief_detail"
+# ({"provider/model": level}), an ordered scale light < medium < full; no entry reads as full.
+# Only light and full are defined so far (medium: issue #42).
+models_detail() {
+    jq -r --arg m "$1" '.brief_detail[$m] // "full"' "$HARNESS_CONFIG_DIR/models.json"
+}
+_detail_rank() { case "$1" in light) echo 1 ;; medium) echo 2 ;; full) echo 3 ;; *) return 1 ;; esac; }
+
+# brief_detail_check MODEL REPO TAG TARGET BRIEF [FORCE]: the brief's "Detail: light|full" header
+# line (before its first "## ") against what MODEL needs. A brief lighter than that dies unless
+# FORCE is 1; a heavier one, or one with no line (read as full), is only warned about. The brief is
+# read from brief/TAG, else from TARGET. An empty MODEL (no implementer named) checks nothing.
+brief_detail_check() {
+    local model="$1" repo="$2" tag="$3" target="$4" brief="$5" force="${6:-0}" text line level need have want
+    text="$(git -C "$repo" cat-file blob "refs/heads/brief/$tag:$brief" 2>/dev/null \
+        || git -C "$repo" cat-file blob "refs/heads/$target:$brief")" || die "cannot read the brief $brief"
+    line="$(awk '{ sub(/\r$/, "") } /^## / { exit } /^Detail:/ { print; exit }' <<<"$text")"
+    if [ -z "$line" ]; then
+        level=full
+        echo "chargehand: warning: the brief has no \"Detail:\" line: treated as full" >&2
+    else
+        level="${line#Detail:}"; level="${level//[[:space:]]/}"
+        _detail_rank "$level" >/dev/null || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\""
+    fi
+    if [ -z "$model" ]; then
+        [ "$level" = full ] || echo "chargehand: warning: $level brief, not checked against an implementer: pass --model" >&2
+        return 0
+    fi
+    need="$(models_detail "$model")"
+    want="$(_detail_rank "$need")" || die "models.json brief_detail $model: \"$need\" is not light or full"
+    have="$(_detail_rank "$level")"
+    if [ "$have" -lt "$want" ]; then
+        [ "$force" = 1 ] || die "the brief is $level but $model needs $need: add the detail, pick another implementer, or --force"
+        echo "chargehand: warning: the brief is $level but $model needs $need: launching anyway (--force)" >&2
+    elif [ "$have" -gt "$want" ] && [ -n "$line" ]; then
+        echo "chargehand: warning: the brief is $level, more detail than $model needs ($need)" >&2
+    fi
+}
+
 models_effective() {
     local project="$1"; shift
     local models="$HARNESS_CONFIG_DIR/models.json" pfile overrides='{}' o
@@ -59,7 +98,9 @@ models_check() {
           | ($e.implementer // [] | live($s; $today) | to_entries[]) as $i
           | select(($m | fam) == ($i.value | fam))
           | if $i.key == 0 then "role \($r): \($m) is the same model family as the implementer"
-            else "role \($r): \($m) shares a family with implementer fallback \($i.value)" end )
+            else "role \($r): \($m) shares a family with implementer fallback \($i.value)" end ),
+        ( .brief_detail // {} | to_entries[] | select(.value != "light" and .value != "medium" and .value != "full")
+          | "brief_detail \(.key): \"\(.value)\" is not light or full" )
     ' "$HARNESS_CONFIG_DIR/models.json"
 }
 
