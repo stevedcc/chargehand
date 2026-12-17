@@ -218,7 +218,7 @@ models_render_claude() {
         "Models for this brief:",
         "- this session and its Task subagents: Claude Code, `\($m)` (the launcher pins it; never pass another model to a subagent).",
         "- per-task reviews: the task reviewer of the superpowers skill you follow, if it has one; no others. A review the brief asks for after a named item is the orchestrator'"'"'s (\(first_live("task_review"))).",
-        "- final whole-branch review: not yours. The orchestrator has two OpenCode models of other families review it after you report (\(first_live("final_review")) first).",
+        "- final whole-branch review: not yours. The orchestrator has two OpenCode models of other families review it after you report, the first of them from the final_review role (\(first_live("final_review"))).",
         "- On a quota, rate-limit or authentication error, stop and report: the orchestrator resumes the session."
     ' "$HARNESS_CONFIG_DIR/models.json"
 }

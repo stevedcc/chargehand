@@ -142,8 +142,9 @@ Before saying a task is finished, an implementer must do all of these, in order:
    failure, grep the whole log for the failing tests' names and messages and record them before
    re-running anything: a failure you can't name afterwards is evidence lost, and "flaky" is not
    a cause.
-2. **Independent review is the orchestrator's:** after you report, it has the whole branch
-   reviewed by two models from families other than yours and sends you the findings. This replaces
+2. **Independent review is the orchestrator's:** do not wait for it here; go on to the report.
+   It then has the whole branch reviewed by two models from families other than yours and sends
+   you the findings. This holds even where AGENTS.md asks for a final review, and replaces
    the final review of `subagent-driven-development` / `executing-plans`: don't run that, or
    `requesting-code-review`, at the end. The task reviews of `subagent-driven-development` are
    still yours, as the skill says; add no reviews of your own beyond them (a review the brief asks

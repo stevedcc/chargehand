@@ -12,6 +12,8 @@ yourself, trusting the report, and committing on the target branch while a brief
 three mistakes this skill prevents.
 
 ## Which branch
+Before accepting: both final reviewers have reported on this tip (`running-briefs`, "The final
+review").
 OpenCode implementer: `agent/brief/<tag>`, accept `brief/<tag>`. Implemented outside the sandbox:
 the ref `start-review.sh` printed (also in `review-ref.txt`), `agent/review/<tag>-<sha7>`, accept
 `review/<tag>-<sha7>`; never guess it, and after fixes use the ref `--refetch` printed. Below,

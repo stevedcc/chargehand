@@ -79,6 +79,7 @@ test_the_final_review_is_the_orchestrators_by_two_models() {
     assert_contains "not the implementer's" "$out" "- final whole-branch review: not yours. The orchestrator has two OpenCode models of other families review it after you report."
     out="$(HARNESS_TODAY=2026-10-10 models_render_claude "$(models_effective p)" claude-sandbox/opus)"
     assert_contains "two for Claude too" "$out" "The orchestrator has two OpenCode models of other families review it after you report"
+    assert_not_contains "no model for the implementer to run" "$(HARNESS_TODAY=2026-10-10 models_render "$(models_effective p)")" 'final whole-branch review: `'
 }
 test_the_example_passes_its_own_check_without_a_server() {
     cp "$HARNESS_ROOT/examples/models.json" "$HARNESS_CONFIG_DIR/models.json"; write_project p '{}'
