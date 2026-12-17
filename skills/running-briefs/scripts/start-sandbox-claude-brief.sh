@@ -144,7 +144,7 @@ xdir="$xroot/$tag"
 ( umask 022; mkdir -p "$xdir" || exit 1
   printf '%s\n' "$msg" > "$xdir/prompt.md.$$" && mv -f "$xdir/prompt.md.$$" "$xdir/prompt.md" || exit 1
   printf '%s\n' "$system" > "$xdir/system.md.$$" && mv -f "$xdir/system.md.$$" "$xdir/system.md" || exit 1 ) \
-    || die "could not write the launch files in $xdir"
+    || { rm -f "$xdir/prompt.md.$$" "$xdir/system.md.$$"; die "could not write the launch files in $xdir"; }
 # The message channel: the launch message goes through it first, follow-ups with claude-send.sh.
 claude_make_fifo "$xdir"
 

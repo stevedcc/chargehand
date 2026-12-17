@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
         --tag) tag="$2"; shift 2 ;;
-        -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done

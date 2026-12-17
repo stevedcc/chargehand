@@ -235,16 +235,18 @@ test_a_run_that_dies_before_its_launch_message_is_reported() {
     setup_project; echo 'not json' > "$TEST_TMP/stream"
     # Whether the fake has exited by the time of the send would be a race: hold the launcher where it
     # records the holder (input.pid, just before the send) until the run is gone, for at most 5 s (less than the fake's own 10 s read, so only an early exit ends in time).
+    real_mv="$(command -v mv)"
     cat > "$TEST_TMP/bin/mv" <<'XEOF'
 #!/usr/bin/env bash
 case "${@: -1}" in */input.pid)
     read -r pid < "$(dirname "${@: -1}")/claude.pid"
-    for _ in $(seq 100); do [ -e "/proc/$pid" ] || break; sleep 0.05; done ;;
+    for _ in $(seq 100); do [ -e "/proc/$pid" ] || break; sleep 0.05; done; : > "$FAKE_DIR/mv.held" ;;
 esac
-PATH="${PATH#*:}" exec mv "$@"
+exec "$REAL_MV" "$@"
 XEOF
     chmod +x "$TEST_TMP/bin/mv"
-    out="$(FAKE_EXIT_EARLY=1 start 2>&1)"; assert_eq "exit 2" "$?" "2"
+    out="$(REAL_MV="$real_mv" FAKE_EXIT_EARLY=1 start 2>&1)"; assert_eq "exit 2" "$?" "2"
+    if [ -e "$TEST_TMP/mv.held" ]; then ok "the launcher was held"; else fail "the launcher was held"; fi
     assert_contains "the message did not arrive" "$out" "the launch message did not reach the run"
     assert_contains "because the run is gone" "$out" "the run is not going"
     assert_contains "and why the run ended" "$out" "the run ended without its launch message"
@@ -254,6 +256,14 @@ test_a_launch_message_that_cannot_be_sent_ends_the_run() {
     out="$(CLAUDE_MESSAGE_MAX=10 start 2>&1)"; assert_eq "exit 2" "$?" "2"
     assert_contains "says why" "$out" "the message is too long"
     assert_contains "and that the run ended" "$out" "the run ended without its launch message"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"
+    assert_eq "it has" "$([ -e "/proc/$pid" ] && ! grep -q ') Z' "/proc/$pid/stat" && echo alive || echo gone)" "gone"
+}
+# A real run id in the stream means there is a session to resume, though no sid was saved.
+test_a_dead_run_with_a_session_id_and_no_sid_is_not_relaunched() {
+    setup_project; start >/dev/null 2>&1
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"; rm -f "$(D)/sid"
+    out="$(start 2>&1)"; assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "launched already"
 }
 test_resume_keeps_the_earlier_runs_messages() {
     setup_project

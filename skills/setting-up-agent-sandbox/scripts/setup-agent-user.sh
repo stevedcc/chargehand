@@ -87,9 +87,10 @@ for name in "${projects[@]}"; do
 
     step "4. [$name] toolchain"
     if [ -n "$sdk_src" ] && [ -n "$sdk_dst" ]; then
-        [ -e "$sdk_dst" ] || cp -a "$sdk_src" "$sdk_dst"
+        if [ -e "$sdk_dst" ]; then did="kept the existing copy at $sdk_dst (remove it to copy $sdk_src again)"
+        else cp -a "$sdk_src" "$sdk_dst"; did="$sdk_src copied to $sdk_dst"; fi
         chown -R root:root "$sdk_dst"; chmod -R a+rX,go-w "$sdk_dst"
-        echo "$sdk_src copied to $sdk_dst (root-owned, read-only)"
+        echo "$did (root-owned, read-only)"
     else
         echo "no sdk_source/sdk_dest: nothing to copy"
     fi

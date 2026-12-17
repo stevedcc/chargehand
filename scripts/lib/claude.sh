@@ -35,7 +35,7 @@ claude_hold() {
     { read -r pid; read -r st; } < "$1/claude.pid" || die "no claude.pid in $1"
     # shellcheck disable=SC2016
     setsid nohup bash -c 'exec 3<>"$1"
-        while [ "$(sed "s/^.*) //" "/proc/$2/stat" 2>/dev/null | cut -d" " -f20)" = "$3" ]; do sleep 5 3>&-; done' \
+        while [ "$(sed "s/^.*) //" "/proc/$2/stat" 2>/dev/null 3>&- | cut -d" " -f20 3>&-)" = "$3" ]; do sleep 5 3>&-; done' \
         _ "$2/input" "$pid" "$st" </dev/null >/dev/null 2>&1 &
     hp=$!
     hst="$(sed 's/^.*) //' "/proc/$hp/stat" 2>/dev/null | cut -d' ' -f20 || true)"
@@ -95,8 +95,8 @@ claude_stop() {
         kill "$pid" 2>/dev/null || true
     fi
     if [ -n "${2:-}" ] && [ -p "$2/input" ] && [ ! -L "$2/input" ]; then
-        local i
-        for i in $(seq 30); do
+        local _
+        for _ in $(seq 30); do
             claude_run_alive "$1" || break
             ! timeout 1 bash -c ': > "$1"' _ "$2/input" 2>/dev/null || break
         done

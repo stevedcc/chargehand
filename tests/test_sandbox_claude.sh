@@ -77,7 +77,8 @@ launch() { FAKE_DIR="$TEST_TMP" PATH="$TEST_TMP/fakebin:$PATH" CHARGEHAND_ETC="$
 # nothing behind.
 FEED_LINE='{"type":"user","message":{"role":"user","content":"the prompt; $(touch /tmp/pwned) `x`"}}'
 feed() { ( timeout 20 bash -c 'printf "%s\n" "$1" > "$2"' _ "${1:-$FEED_LINE}" "$TEST_TMP/x/07a/input" ) & }
-after_each() { rm -f "$REAL_HOME/.local/state/chargehand-claude/$NAME".*.lock; }
+# rmdir: only when this run left the folder empty (a real run's locks keep it).
+after_each() { rm -f "$REAL_HOME/.local/state/chargehand-claude/$NAME".*.lock; rmdir "$REAL_HOME/.local/state/chargehand-claude" 2>/dev/null || true; }
 # args_have A B C: the recorded bwrap arguments hold A, B, C on consecutive lines.
 args_have() {
     local sep=$'\x1f'
@@ -171,5 +172,13 @@ test_selftest_claude_lines() {
     write_config '{"agent_user": "x"}'; claude_project 2>/dev/null
     out="$(CHARGEHAND_ETC="$TEST_TMP/etc" CHARGEHAND_SHARE="$TEST_TMP/share" bash "$SCRIPT" --selftest --project "$NAME" 2>&1)"
     assert_not_contains "no Claude lines when not enabled" "$out" "claude"
+}
+# Without this a "serve" test would exec a real opencode server (the fake bwrap must stop first).
+test_the_serve_test_never_reaches_a_real_server() {
+    assert_contains "the fake bwrap can stop early" "$(cat "$0")" '[ -z "${FAKE_BWRAP_NOEXEC:-}" ] || exit 0'
+    # A serve run is the launcher with a server password and no mode argument.
+    local served; served="$(grep -E '^ *OPENCODE_SERVER_PASSWORD=' "$0")"
+    assert_eq "there is a serve test" "$([ -n "$served" ] && echo yes)" "yes"
+    assert_eq "and every one stops it early" "$(grep -vc 'FAKE_BWRAP_NOEXEC=1' <<<"$served")" "0"
 }
 run_tests
