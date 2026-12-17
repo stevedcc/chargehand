@@ -3,6 +3,9 @@
 # Usage: watch.sh --project <name> [--max-min N (115)] [--stall-min M (15)] <tag>...
 # Start it with Claude Code's run_in_background, never with "&". Exit codes:
 #   0 a brief went idle           1 timeout, nothing happened      2 usage error
+# Idle means the whole tree: the brief's session has ended its turn (time.busy not later than
+# time.idle) with a final reply, no subagent session is working, and none finished less than
+# WATCH_SETTLE_SECONDS (60) ago, after it (its result is still on the way).
 #   4 a permission is pending      5 a question (form) is pending
 #   6 a subagent session ended in an error (each error is reported once)
 #   7 no new message anywhere in a brief for M minutes            8 the server stopped answering, or the API lock stayed taken 5 polls
@@ -153,6 +156,20 @@ check_claude() {
     if [ "$age" -ge "$stall" ]; then say "$tag STALLED: no new stream line for $(( age / 60 )) min"; exit 7; fi
 }
 
+# busy_count ID...: how many of those sessions have a turn under way, by the session list ($all).
+busy_count() {
+    jq -r --args '[.data[]? | select(.id as $i | $ARGS.positional | index($i))
+        | select((.time.busy // 0) > (.time.idle // 0))] | length' "$@" <<<"$all"
+}
+# just_finished ROOT CHILD...: how many of the children ended their turn after ROOT ended its own,
+# less than WATCH_SETTLE_SECONDS (60) ago.
+just_finished() {
+    jq -r --arg r "$1" --argjson since $(( ($(date +%s) - ${WATCH_SETTLE_SECONDS:-60}) * 1000 )) --args '
+        ([.data[]? | select(.id == $r) | .time.idle // 0] | first // 0) as $root
+        | [.data[]? | select(.id as $i | $ARGS.positional | index($i))
+           | select((.time.idle // 0) > $root and (.time.idle // 0) > $since)] | length' "${@:2}" <<<"$all"
+}
+
 while :; do
     for tag in "${cltags[@]}"; do check_claude "$tag"; done
     if [ "${#octags[@]}" -eq 0 ]; then
@@ -234,6 +251,9 @@ while :; do
                         say "$tag BRIEF SESSION ERROR${idle:+ (idle, outcome=$idle)}: $rerr"; exit 9
                     fi
                 fi
+                # A turn under way: time.busy later than time.idle (the newest idle message is then an
+                # earlier turn's, e.g. a second prompt on a review session).
+                [ "$(busy_count "$r")" -eq 0 ] || idle=
                 if [ -n "$idle" ]; then
                     # A model that writes its tool calls as plain text (seen with MiMo) goes idle as
                     # "succeeded" without having run them: the brief did not finish.
@@ -242,6 +262,16 @@ while :; do
                     fi
                     case "$idle" in
                         succeeded|success|completed)
+                            # Idle only when the whole tree is (#11): the last reply is final, no
+                            # subagent session works, and none finished so recently that the brief's
+                            # session has not yet taken up its result.
+                            [ "$(jq -r '.data | (map(.type) | index("user")) as $u | .[0:$u]
+                                  | map(select(.type == "assistant")) | first | .finish // empty' <<<"$msgs")" != tool-calls ] || continue
+                            n="$(busy_count "${tree[@]:1}")"
+                            if [ "$n" -gt 0 ]; then
+                                say "$tag waiting: the brief's session is idle, but $n subagent session(s) still work"; continue
+                            fi
+                            [ "$(just_finished "$r" "${tree[@]:1}")" -eq 0 ] || continue
                             want="$(cat "${dirs[$tag]}/verdict" 2>/dev/null || true)"
                             if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | tr '\n' ' ' | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)([^[:alnum:]/]|$)" >/dev/null; then
                                 say "$tag NO VERDICT (idle, outcome=$idle): the reply has no \"$want: yes/no\" line; ask the session for the rest of its report"; exit 11

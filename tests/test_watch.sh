@@ -365,4 +365,41 @@ test_a_verdict_must_be_a_whole_yes_or_no() {
     echo "Ready to implement" > "$HARNESS_STATE_DIR/demo/briefs/07a/verdict"
     text_reply 'Ready to implement: no'; watch 07a >/dev/null; assert_eq "brief verdict" "$?" "0"
 }
+
+# A session is working while its time.busy is later than its time.idle (checked on a live server);
+# its outcome and idle messages are then still the previous turn's.
+tree_times() {   # tree_times S1_BUSY S1_IDLE S2_BUSY S2_IDLE (milliseconds)
+    fixture GET /api/session "{\"data\": [{\"id\": \"s1\", \"time\": {\"busy\": $1, \"idle\": $2}},
+        {\"id\": \"s2\", \"parentID\": \"s1\", \"time\": {\"busy\": $3, \"idle\": $4}}, {\"id\": \"s3\", \"parentID\": \"s2\"}]}"
+}
+root_reply() {   # root_reply FINISH: s1's newest turn ended with an idle message after an assistant reply
+    local n; n=$(now_ms)
+    fixture GET /api/session/s1/message "{\"data\": [{\"type\": \"idle\", \"outcome\": \"succeeded\", \"time\": {\"created\": $n}},
+        {\"type\": \"assistant\", \"finish\": \"$1\", \"time\": {\"created\": $((n - 10))}}, {\"type\": \"user\", \"time\": {\"created\": 1}}]}"
+}
+test_a_parent_waiting_on_a_busy_subagent_is_not_idle() {
+    healthy; local n; n=$(now_ms); root_reply stop; tree_times $((n - 9000)) $((n - 5000)) $((n - 8000)) 0
+    out="$(watch 07a)"; assert_eq "keeps watching" "$?" "1"; assert_not_contains "no idle" "$out" "07a IDLE"
+    assert_contains "says why" "$out" "07a waiting: the brief's session is idle, but 1 subagent session(s) still work"
+    tree_times $((n - 9000)) $((n - 5000)) $((n - 800000)) $((n - 700000))
+    out="$(watch 07a)"; assert_eq "all idle: exit 0" "$?" "0"; assert_contains "idle" "$out" "07a IDLE: outcome=succeeded"
+}
+test_a_subagent_that_just_finished_gives_the_parent_time_to_resume() {
+    healthy; local n; n=$(now_ms); root_reply stop; tree_times $((n - 90000)) $((n - 50000)) $((n - 80000)) $((n - 1000))
+    out="$(watch 07a)"; assert_eq "keeps watching" "$?" "1"
+    out="$(WATCH_SETTLE_SECONDS=0 watch 07a)"; assert_eq "after the settling time" "$?" "0"
+}
+test_a_new_turn_on_an_old_idle_is_not_idle() {
+    healthy; local n; n=$(now_ms); root_reply stop; tree_times $((n - 500)) $((n - 5000)) 0 0
+    out="$(watch 07a)"; assert_eq "the session is busy again" "$?" "1"; assert_not_contains "no idle" "$out" "07a IDLE"
+}
+test_an_idle_after_a_reply_that_called_tools_is_not_final() {
+    healthy; root_reply tool-calls
+    out="$(watch 07a)"; assert_eq "keeps watching" "$?" "1"; assert_not_contains "no idle" "$out" "07a IDLE"
+}
+test_a_failed_turn_is_reported_though_a_subagent_works() {
+    healthy; local n; n=$(now_ms); tree_times $((n - 9000)) $((n - 5000)) $((n - 8000)) 0
+    fixture GET /api/session/s1/message "{\"data\": [{\"type\": \"idle\", \"outcome\": \"failed\", \"time\": {\"created\": $n}}, {\"type\": \"user\", \"time\": {\"created\": 1}}]}"
+    out="$(watch 07a)"; assert_eq "exit 9 at once" "$?" "9"
+}
 run_tests
