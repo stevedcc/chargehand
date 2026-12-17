@@ -140,8 +140,11 @@ Before saying a task is finished, an implementer must do all of these, in order:
    failure, grep the whole log for the failing tests' names and messages and record them before
    re-running anything: a failure you can't name afterwards is evidence lost, and "flaky" is not
    a cause.
-2. **Independent review:** use the superpowers `requesting-code-review` skill to have a *separate*
-   reviewer agent check the diff against the brief, the project's AGENTS.md and these rules. Give
+2. **Independent review:** one review of the whole branch by a *separate* reviewer agent. If you
+   followed `subagent-driven-development` or `executing-plans`, this is that skill's final review,
+   not another one; otherwise use `requesting-code-review`. Add no reviews of your own beyond the
+   skill's. Have the
+   reviewer check the diff against the brief, the project's AGENTS.md and these rules. Give
    the reviewer the brief itself, not your summary of it. Fix what it finds, or stop and report
    with evidence; the orchestrator decides (`receiving-code-review`: never silently skip a finding).
 3. **Completion report:** end with a table listing **every** item in the brief:

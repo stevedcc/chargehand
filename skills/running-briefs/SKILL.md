@@ -89,11 +89,12 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
   (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
   then resume.
-- **Reviews:** after exit 0, the OpenCode reviewers, as for a Claude-subagent branch. The commits
+- **Reviews:** after exit 0, one `final_review` of the whole branch by the OpenCode reviewers, as
+  for a Claude-subagent branch. The commits
   are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
   the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
   `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
-  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
+  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role final_review ...`.
   Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
   After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`.
 - **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
@@ -143,6 +144,11 @@ start-brief.sh and start-review.sh take the role's next model and say so.
 brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the review the brief's tag.
 For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
 it only where it says `{REPORT}`. The script warns when there is none.
+
+## How often to review
+As superpowers does it: the implementer's own skill reviews tasks, and you review the whole branch
+once, when the brief is done (`--role final_review`). No review of your own after each item.
+`--role task_review` is for a brief that asks for a review of a named item before going on.
 
 ## Two reviewers: cross-examine after the first round
 The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
