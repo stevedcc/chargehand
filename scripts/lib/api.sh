@@ -7,7 +7,7 @@
 # reaches curl on stdin as a config line, never on a command line (server_url goes in with --url,
 # so a value starting with "-" is never read as an option); "wrapper" hands the call to a
 # token-substituting tool (e.g. a secret manager's "run" command), which then owns that exposure.
-# Wrapper calls queue on one lock; HARNESS_API_LOCK_WAIT (seconds, default 120) bounds the wait and
+# Wrapper calls, and the command form's password command, queue on one lock; HARNESS_API_LOCK_WAIT (seconds, default 120) bounds the wait and
 # a timeout returns 75 (watch.sh sets it below its poll interval).
 oc_api() {
     local method="$1" path="$2" body="${3:-}" url user kind pw
@@ -32,7 +32,9 @@ oc_api() {
         return
     fi
     # server_password_value refuses line breaks, which would end this config line.
-    pw="$(server_password_value)" || exit 2
+    local rc=0; pw="$(server_password_value)" || rc=$?
+    [ "$rc" -ne 75 ] || return 75   # the lock was not had in time: nothing was sent
+    [ "$rc" -eq 0 ] || exit 2
     pw="${pw//\\/\\\\}"; pw="${pw//\"/\\\"}"
     user="${user//\\/\\\\}"; user="${user//\"/\\\"}"
     printf 'user = "%s:%s"\n' "$user" "$pw" | curl -K - "${args[@]}" --url "$url"
@@ -76,8 +78,13 @@ server_password_value() {
             [ "$(stat -c '%a %u' "$f")" = "600 $(id -u)" ] || die "server_password: $f must be mode 600 and yours"
             pw="$(<"$f")" ;;
         command)
-            local cmd; mapfile -t cmd < <(jq -r '.command[]' <<<"$form")
-            pw="$("${cmd[@]}")" || die "server_password: the command failed" ;;
+            local cmd rc=0; mapfile -t cmd < <(jq -r '.command[]' <<<"$form")
+            # A command may unlock a hardware vault, which fails when two calls overlap: the API
+            # lock, as for the wrapper form. 9>&-: nothing it starts keeps the lock.
+            mkdir -p "$HARNESS_STATE_DIR"
+            pw="$( { flock -w "${HARNESS_API_LOCK_WAIT:-120}" 9 || exit 75; "${cmd[@]}" 9>&-; } 9>"$HARNESS_STATE_DIR/api.lock")" || rc=$?
+            if [ "$rc" -eq 75 ]; then echo "chargehand: timed out waiting for the API lock" >&2; exit 75; fi
+            [ "$rc" -eq 0 ] || die "server_password: the command failed" ;;
         wrapper) die "server_password: the wrapper form has no value to read (the wrapper substitutes it into a command)" ;;
     esac
     [[ "$pw" != *[$'\n\r']* ]] || die "server_password: the value contains a line break"
