@@ -142,13 +142,14 @@ Before saying a task is finished, an implementer must do all of these, in order:
    failure, grep the whole log for the failing tests' names and messages and record them before
    re-running anything: a failure you can't name afterwards is evidence lost, and "flaky" is not
    a cause.
-2. **Independent review:** one review of the whole branch by a *separate* reviewer agent. If you
-   followed `subagent-driven-development` or `executing-plans`, this is that skill's final review,
-   not another one; otherwise use `requesting-code-review`. Add no reviews of your own beyond the
-   skill's (a review the brief asks for after a named item is the orchestrator's: stop there and
-   report). Have the reviewer check the diff against the brief, the project's AGENTS.md and these rules. Give
-   the reviewer the brief itself, not your summary of it. Fix what it finds, or stop and report
-   with evidence; the orchestrator decides (`receiving-code-review`: never silently skip a finding).
+2. **Independent review is the orchestrator's:** after you report, it has the whole branch
+   reviewed by two models from families other than yours and sends you the findings. This replaces
+   the final review of `subagent-driven-development` / `executing-plans`: don't run that, or
+   `requesting-code-review`, at the end. The task reviews of `subagent-driven-development` are
+   still yours, as the skill says; add no reviews of your own beyond them (a review the brief asks
+   for after a named item is the orchestrator's: stop there and report). Fix what the reviewers
+   find, or stop and report with evidence; the orchestrator decides (`receiving-code-review`: never
+   silently skip a finding).
 3. **Completion report:** end with a table listing **every** item in the brief:
 
    | Item | Status (done / partial / skipped) | Evidence (test names, command output, or reason) |

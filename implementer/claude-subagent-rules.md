@@ -82,7 +82,7 @@ apply instead**.
   reads the branch; a report sent to the orchestrator is not in it (16a and 16b were both held for
   this, 2026-10-24/25).
 - **Reviews are not yours to run or grade.** You can't start reviewer agents; the orchestrator has
-  the whole branch reviewed by a model of another family and sends you the findings. That is the
+  the whole branch reviewed by two models of other families and sends you the findings. That is the
   only review: skip a skill's task reviewer. Fix
   every Critical and Important finding in a new commit, or, if you believe a finding is wrong or
   impossible, say so with evidence and let the orchestrator rule. Never downgrade or "accept as a

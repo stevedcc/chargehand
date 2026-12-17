@@ -89,8 +89,7 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
   (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
   then resume.
-- **Reviews:** after exit 0, one `final_review` of the whole branch by the OpenCode reviewers, as
-  for a Claude-subagent branch. The commits
+- **Reviews:** after exit 0, the two-model final review (below), as for any branch. The commits
   are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
   the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
   `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
@@ -145,14 +144,18 @@ brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the revi
 For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
 it only where it says `{REPORT}`. The script warns when there is none.
 
-## How often to review
-As superpowers does it: task reviews are the implementer's skill's, and there is one review of the
-whole branch, by another model family, with no review of your own after each item. Who runs it:
-- **OpenCode implementer:** the implementer, as its skill's final review (the launch message names
-  the model). Don't add one.
-- **Claude (sandbox or subagent):** you, when the brief is done (`--role final_review`); fixes go
-  back to the same review session.
-`--role task_review` is for a brief that asks for a review of a named item before going on.
+## The final review: two models, one round
+Every brief (OpenCode or Claude) gets one round of final review of the whole branch, run by you
+when the brief is done, by **two** models of different families that are also not the
+implementer's: they complement each other. Implementers don't run their own final review.
+1. `start-review.sh ... --role final_review` for the first.
+2. The same again with `--arm second --model <provider/model>` for the second: the next model in
+   `final_review` (else `task_review`) of a family the first did not use. Each script says which
+   model it took; a busy limit can change the first's, so choose the second after it.
+3. When both have reported, cross-examine (below), then send the implementer one merged list; fixes
+   go back to the same two sessions.
+Task reviews are the implementer's skill's: add none of your own after each item. `--role
+task_review` is for a brief that asks for a review of a named item before going on.
 
 ## Two reviewers: cross-examine after the first round
 The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
