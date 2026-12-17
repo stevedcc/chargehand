@@ -1,0 +1,31 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up bubblewrap and rootless Podman
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy bubblewrap
+          # Ubuntu stops unprivileged user namespaces, which bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          systemctl --user start podman.socket
+      - name: Run the tests
+        # Strict: a layer that cannot run here fails the build instead of being skipped.
+        env:
+          HARNESS_TESTS_STRICT: "1"
+          HARNESS_TESTS_REAL_RUNTIME: "1"
+        run: bash tests/run.sh
