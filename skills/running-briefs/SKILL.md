@@ -68,8 +68,8 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   brief's state folder `engine` (`claude-sandbox`), `claude.pid` (PID and start time),
   `stream.jsonl` (the stream-json), `stderr.log`, `launch.txt`, `model.txt` and `sid` (from the
   stream's init event; it prints it). The launcher makes the worktree `.worktrees/<tag>` in the
-  agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; it
-  runs no reviews.
+  agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; the
+  only reviews it runs are its skill's task reviews.
 - **The run is interactive:** it reads its messages from the FIFO, the launch message first, and
   after each turn waits for the next. `bash scripts/claude-send.sh --project <p> --tag <tag> --text
   "<message>"` (or `--file <path>`) sends one: findings to fix, an answer, "continue" when a turn
@@ -146,8 +146,12 @@ For a Claude subagent, save its report to a file and pass `--report <file>`. A `
 it only where it says `{REPORT}`. The script warns when there is none.
 
 ## How often to review
-As superpowers does it: the implementer's own skill reviews tasks, and you review the whole branch
-once, when the brief is done (`--role final_review`). No review of your own after each item.
+As superpowers does it: task reviews are the implementer's skill's, and there is one review of the
+whole branch, by another model family, with no review of your own after each item. Who runs it:
+- **OpenCode implementer:** the implementer, as its skill's final review (the launch message names
+  the model). Don't add one.
+- **Claude (sandbox or subagent):** you, when the brief is done (`--role final_review`); fixes go
+  back to the same review session.
 `--role task_review` is for a brief that asks for a review of a named item before going on.
 
 ## Two reviewers: cross-examine after the first round

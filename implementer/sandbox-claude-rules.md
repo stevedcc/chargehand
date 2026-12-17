@@ -41,7 +41,8 @@ stop and report.
 ## Reviews
 
 - **Task reviews are your skill's.** If you follow `subagent-driven-development`, run its task
-  reviewer (a Task subagent) as the skill says. Add no other reviews of your own.
+  reviewer (a Task subagent, on your session's model: the other-family rule is met by the final
+  review) as the skill says. Add no other reviews of your own.
 - **The final review is not yours.** It replaces the "Independent review" step in "Finishing a
   task" and the skill's final review: after you report, the orchestrator has the whole branch
   reviewed once by OpenCode models of a different family and sends the findings to you as a message
