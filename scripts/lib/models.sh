@@ -217,7 +217,8 @@ models_render_claude() {
       | def first_live($r): ($e[$r] // [] | live($s; $today) | first // "none") | "`\(.)`";
         "Models for this brief:",
         "- this session and its Task subagents: Claude Code, `\($m)` (the launcher pins it; never pass another model to a subagent).",
-        "- per-task and final reviews: not yours. The orchestrator has them done by OpenCode models of another family (task reviews \(first_live("task_review")), final review \(first_live("final_review"))) after you report.",
+        "- per-task reviews: the task reviewer of the superpowers skill you follow, if it has one; no others. A review the brief asks for after a named item is the orchestrator'"'"'s (\(first_live("task_review"))).",
+        "- final whole-branch review: not yours. The orchestrator has it done once by an OpenCode model of another family (\(first_live("final_review"))) after you report.",
         "- On a quota, rate-limit or authentication error, stop and report: the orchestrator resumes the session."
     ' "$HARNESS_CONFIG_DIR/models.json"
 }

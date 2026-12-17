@@ -122,6 +122,8 @@ owner's.
 
 ## Reviews, claims and reports
 
+- **The branch is the one your launch message names.** A skill's rule to make a branch of your own
+  when you find yourself on `main` or `master` does not apply: there, stop and report.
 - **Reviewer findings are not yours to grade.** Never downgrade, re-grade or "accept as limitation"
   a Critical or Important finding, and never one that matches a test, measurement or piece of
   evidence the brief requires; a skill's "re-grade by effect" step does not apply to you. Fix it,
@@ -140,8 +142,11 @@ Before saying a task is finished, an implementer must do all of these, in order:
    failure, grep the whole log for the failing tests' names and messages and record them before
    re-running anything: a failure you can't name afterwards is evidence lost, and "flaky" is not
    a cause.
-2. **Independent review:** use the superpowers `requesting-code-review` skill to have a *separate*
-   reviewer agent check the diff against the brief, the project's AGENTS.md and these rules. Give
+2. **Independent review:** one review of the whole branch by a *separate* reviewer agent. If you
+   followed `subagent-driven-development` or `executing-plans`, this is that skill's final review,
+   not another one; otherwise use `requesting-code-review`. Add no reviews of your own beyond the
+   skill's (a review the brief asks for after a named item is the orchestrator's: stop there and
+   report). Have the reviewer check the diff against the brief, the project's AGENTS.md and these rules. Give
    the reviewer the brief itself, not your summary of it. Fix what it finds, or stop and report
    with evidence; the orchestrator decides (`receiving-code-review`: never silently skip a finding).
 3. **Completion report:** end with a table listing **every** item in the brief:

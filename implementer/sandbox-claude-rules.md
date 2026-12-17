@@ -40,12 +40,14 @@ stop and report.
 
 ## Reviews
 
-- **You do not run reviews.** The "Independent review" step in "Finishing a task" is replaced: the
-  orchestrator has each item and the whole branch reviewed by OpenCode models of a different
-  family after you report, and sends the findings to you as a message on your run (or in a resumed
-  session if your run has ended). Fix every Critical
-  and Important finding in a new commit, or say with evidence why it is wrong; never grade it
-  down.
+- **Task reviews are your skill's.** If you follow `subagent-driven-development`, run its task
+  reviewer (a Task subagent, on your session's model: the other-family rule is met by the final
+  review) as the skill says. Add no other reviews of your own.
+- **The final review is not yours.** It replaces the "Independent review" step in "Finishing a
+  task" and the skill's final review: after you report, the orchestrator has the whole branch
+  reviewed once by OpenCode models of a different family and sends the findings to you as a message
+  on your run (or in a resumed session if your run has ended). Fix every Critical and Important
+  finding in a new commit, or say with evidence why it is wrong; never grade it down.
 - **Evidence lives in the branch:** the brief's final suite runs, quoted verbatim, go into the
   message of the commit that completes them. The reviewers read the branch, not your report.
 

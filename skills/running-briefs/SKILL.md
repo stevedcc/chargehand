@@ -68,8 +68,8 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   brief's state folder `engine` (`claude-sandbox`), `claude.pid` (PID and start time),
   `stream.jsonl` (the stream-json), `stderr.log`, `launch.txt`, `model.txt` and `sid` (from the
   stream's init event; it prints it). The launcher makes the worktree `.worktrees/<tag>` in the
-  agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; it
-  runs no reviews.
+  agent clone from `origin/brief/<tag>`. The implementer may use Claude Code's Task subagents; the
+  only reviews it runs are its skill's task reviews.
 - **The run is interactive:** it reads its messages from the FIFO, the launch message first, and
   after each turn waits for the next. `bash scripts/claude-send.sh --project <p> --tag <tag> --text
   "<message>"` (or `--file <path>`) sends one: findings to fix, an answer, "continue" when a turn
@@ -89,11 +89,12 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
   (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
   then resume.
-- **Reviews:** after exit 0, the OpenCode reviewers, as for a Claude-subagent branch. The commits
+- **Reviews:** after exit 0, one `final_review` of the whole branch by the OpenCode reviewers, as
+  for a Claude-subagent branch. The commits
   are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
   the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
   `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
-  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
+  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role final_review ...`.
   Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
   After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`.
 - **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
@@ -144,6 +145,15 @@ brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the revi
 For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
 it only where it says `{REPORT}`. The script warns when there is none.
 
+## How often to review
+As superpowers does it: task reviews are the implementer's skill's, and there is one review of the
+whole branch, by another model family, with no review of your own after each item. Who runs it:
+- **OpenCode implementer:** the implementer, as its skill's final review (the launch message names
+  the model). Don't add one.
+- **Claude (sandbox or subagent):** you, when the brief is done (`--role final_review`); fixes go
+  back to the same review session.
+`--role task_review` is for a brief that asks for a review of a named item before going on.
+
 ## Two reviewers: cross-examine after the first round
 The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
 one review ref, so their temporary edits cannot disturb each other.
@@ -176,6 +186,12 @@ line. If nothing has moved for 15 minutes, treat it as exit 7 (stalled) instead.
 
 Never `sleep` or poll in a foreground call to wait for an agent, the watcher or verify; start
 the watcher or verify with `run_in_background` and act when it exits. The harness wakes you.
+
+A wait of your own (an `until` loop on a background command's output, a CI or review wait) needs two
+exits besides success: a deadline (`timeout` in the loop, never longer than the call's own), and
+the end of what it waits for, whatever that printed (Claude Code ends a finished background
+command's output file with `[exited with code N]`; test for that line, not only the text you hope
+for). A subagent's background loops outlive it: before a subagent hands back, it stops its own.
 
 Only tags that are still running: drop a tag that has gone idle (exit 0, 9) or been accepted
 before restarting, or the watcher exits again at once on its idle. One watcher per brief: a second
