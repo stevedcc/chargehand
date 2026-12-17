@@ -272,7 +272,7 @@ test_both_rules_files_carry_the_launch_lessons() {
         assert_contains "$f: red run first" "$r" "add a stub with the old behaviour first, so that the test can fail"
         assert_contains "$f: break-it-once is no red run" "$r" "Break-it-once is not a substitute"
         assert_contains "$f: stash" "$r" "Never \`git stash\` to set work aside"
-        assert_contains "$f: partial staging commits from the index" "$r" "Never \`git commit -- <paths>\` when you staged only part of a file"
+        assert_contains "$f: partial staging commits from the index" "$r" "Never \`git commit -- <paths>\` when what you staged differs from the file"
         assert_contains "$f: precedence over AGENTS.md" "$r" "even where AGENTS.md asks for a path list"
         assert_contains "$f: line endings" "$r" "git diff --stat --ignore-cr-at-eol"
         assert_contains "$f: hung tool" "$r" "waits for input"

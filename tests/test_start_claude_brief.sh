@@ -98,6 +98,8 @@ test_the_brief_detail_level_is_checked_when_the_model_is_named() {
     out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 --model x 2>&1)"
     assert_contains "an undefined level dies" "$out" '"medium" is not light or full'
     assert_not_contains "--help ends with the comment" "$(bash "$SCRIPT" --help)" "set -euo"
+    assert_contains "--help has the last comment line" "$(bash "$SCRIPT" --help)" "stderr gets the worktree"
+    assert_contains "so has the sandbox launcher's" "$(bash "$(dirname "$SCRIPT")/start-sandbox-claude-brief.sh" --help)" "Exit 2 on a usage"
     mv "$TEST_TMP/m" "$HARNESS_CONFIG_DIR/models.json"
     out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 2>"$TEST_TMP/err")"
     assert_contains "says it was not checked" "$(cat "$TEST_TMP/err")" "light brief, not checked against an implementer: pass --model"

@@ -238,10 +238,11 @@ test_resume_on_a_fallback_checks_the_fallback() {
 test_a_detail_line_that_is_nearly_right_is_refused() {
     start_api; setup_project
     for t in '# Brief\ndetail: light' '# Brief\n**Detail:** light' '# Brief\n Detail: light' '# Brief\n- Detail : light' '# Brief\nDetails: light' \
-             '# Brief\nDetail: medium' '# Brief\n  ## Item 1\nDetail: light\n## Item 2\nx'; do
+             '# Brief\nDetail: medium' '# Brief\n  ## Item 1\nDetail: light\n## Item 2\nx' '# Brief\n### Item 1\nDetail: light'; do
         brief_text "$t"; out="$(launch --dry-run)"; rc=$?
-        case "$t" in *'  ## Item'*) assert_contains "an indented heading ends the header" "$out" 'has no "Detail:" line' ;;
-            *) assert_eq "refused: $t" "$rc" "2" ;; esac
+        case "$t" in *'## Item 1'*) assert_eq "launches: $t" "$rc" "0"
+                assert_contains "an indented or deeper heading ends the header" "$out" 'has no "Detail:" line' ;;
+            *) assert_eq "refused: $t" "$rc" "2"; assert_contains "for the line: $t" "$out" "chargehand: the brief says" ;; esac
     done
     brief_text '# Brief\nThe details: see below.\n'
     out="$(launch --dry-run)"; assert_eq "prose is not a declaration" "$?" "0"

@@ -11,14 +11,17 @@ models_detail() {
 }
 _detail_rank() { case "$1" in light) echo 1 ;; full) echo 3 ;; *) return 1 ;; esac; }
 
-# _brief_header REPO TAG TARGET BRIEF: the brief's lines before its first "## " (from brief/TAG,
+# _brief_header REPO TAG TARGET BRIEF: the brief's lines before its first "##" or deeper heading (from brief/TAG,
 # else from TARGET). The whole file is read first: a pipe cut short by awk would fail under pipefail.
 _brief_header() {
     local text
     text="$(git -C "$1" cat-file blob "refs/heads/brief/$2:$4" 2>/dev/null \
         || git -C "$1" cat-file blob "refs/heads/$3:$4")" || die "cannot read the brief $4"
-    awk '{ sub(/\r$/, "") } /^ ? ? ?##([ \t]|$)/ { exit } { print }' <<<"$text"
+    awk '{ sub(/\r$/, "") } /^ ? ? ?##+([ \t]|$)/ { exit } { print }' <<<"$text"
 }
+
+# _detail_value LINE: the level a "Detail:" line declares.
+_detail_value() { local v="${1#Detail:}"; echo "${v//[[:space:]]/}"; }
 
 # brief_detail_check MODEL REPO TAG TARGET BRIEF [FORCE]: the brief's "Detail: light|full" header
 # line (before its first "## ") against what MODEL needs. A brief lighter than that dies unless
@@ -31,11 +34,11 @@ brief_detail_check() {
     if [ -z "$line" ]; then
         # Nearly the line ("detail:", "**Detail:**", "- Detail :") must not read as none at all.
         line="$(grep -m1 -iE '^[[:space:]]*([-+*>#]+[[:space:]]*)?[*_]*details?[*_]*[[:space:]]*:' <<<"$text" || true)"
-        [ -z "$line" ] || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\" at the start of its own line"
+        [ -z "$line" ] || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\" at the start of its own line, or reword the line if it declares no level"
         level=full
         echo "chargehand: warning: the brief has no \"Detail:\" line above its first \"## \": treated as full" >&2
     else
-        level="${line#Detail:}"; level="${level//[[:space:]]/}"
+        level="$(_detail_value "$line")"
         _detail_rank "$level" >/dev/null || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\""
     fi
     if [ -z "$model" ]; then
@@ -86,7 +89,7 @@ _MODELS_JQ_DEFS='
 brief_detail_fallbacks() {
     local eff="$1" model="$2" repo="$3" tag="$4" target="$5" brief="$6" level m today="${HARNESS_TODAY:-$(date +%F)}"
     level="$(_brief_header "$repo" "$tag" "$target" "$brief")"
-    level="$(sed -n 's/^Detail:[[:space:]]*//p' <<<"$level" | sed -n '1s/[[:space:]]*$//p')"
+    level="$(_detail_value "$(grep -m1 '^Detail:' <<<"$level" || true)")"
     [ "$level" = light ] || return 0
     while read -r m; do
         [ -n "$m" ] && [ "$m" != "$model" ] || continue

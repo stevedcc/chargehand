@@ -263,6 +263,7 @@ test_the_brief_detail_level_is_checked() {
     assert_not_contains "no warning" "$out" "chargehand: warning:"
     write_models "$MODELS"
     start --force >/dev/null 2>&1; assert_eq "launched" "$?" "0"
+    { read -r pid; read -r _; } < "$(D)/claude.pid"; wait_gone "$pid"     # --resume refuses a live run
     out="$(start --resume 2>&1)"; assert_eq "resume checks again" "$?" "2"
     assert_contains "says why" "$out" "claude-sandbox/opus needs full"
 }
