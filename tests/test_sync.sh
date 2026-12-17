@@ -289,4 +289,16 @@ test_fetch_lists_what_each_branch_adds() {
     assert_contains "and its commit" "$out" "brief work"
     assert_not_contains "nothing new on the target" "$out" "New on agent/main:"
 }
+
+test_a_verify_that_does_not_pass_records_no_commit() {
+    repos; g -C "$C" checkout -q -b brief/x; g -C "$C" commit -q --allow-empty -m "work"
+    sync fetch >/dev/null 2>&1
+    for rc in 3 10; do fake_sudo $rc; PATH="$TEST_TMP/bin:$PATH" sync verify agent/brief/x >/dev/null 2>&1; done
+    assert_eq "nothing recorded by commit" "$(ls "$HARNESS_STATE_DIR/demo/verified-sha" 2>/dev/null | wc -l)" "0"
+    sync accept brief/x >/dev/null 2>&1; assert_eq "not accepted" "$?" "2"
+}
+test_fetch_says_when_a_branch_moved_with_nothing_new() {
+    repos; g -C "$C" checkout -q -b brief/x
+    out="$(sync fetch 2>/dev/null)"; assert_contains "named" "$out" "Moved, nothing beyond main: agent/brief/x"
+}
 run_tests

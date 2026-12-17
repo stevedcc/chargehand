@@ -42,7 +42,8 @@ done
 poll="${WATCH_POLL_SECONDS:-60}"
 max="${WATCH_MAX_SECONDS:-$((max_min * 60))}"
 stall="${WATCH_STALL_SECONDS:-$((stall_min * 60))}"
-declare -A root dirs lastupd childnew blind foreign
+[[ "${WATCH_SETTLE_SECONDS:-60}" =~ ^[0-9]+$ ]] || die "WATCH_SETTLE_SECONDS must be a number of seconds"
+declare -A root dirs lastupd childnew blind foreign waited
 msglimit="${WATCH_MESSAGE_LIMIT:-50}"
 octags=() cltags=()
 for tag in "${tags[@]}"; do
@@ -170,18 +171,21 @@ has_verdict() {
         { i = index(l, w); label = i && substr(l, i + length(w)) !~ /[[:alnum:]]/ }
         END { exit !found }' <<<"$lines"
 }
+# waiting TAG WHY: say why an idle brief is not reported yet, once until the reason changes.
+waiting() { [ "${waited[$1]:-}" = "$2" ] || { waited[$1]="$2"; say "$1 waiting: $2"; }; }
 # busy_count ID...: how many of those sessions have a turn under way, by the session list ($all).
 busy_count() {
     jq -r --args '[.data[]? | select(.id as $i | $ARGS.positional | index($i))
-        | select((.time.busy // 0) > (.time.idle // 0))] | length' "$@" <<<"$all"
+        | select((.time.busy // 0 | tonumber? // 0) > (.time.idle // 0 | tonumber? // 0))] | length' "$@" <<<"$all"
 }
 # just_finished ROOT CHILD...: how many of the children ended their turn after ROOT ended its own,
 # less than WATCH_SETTLE_SECONDS (60) ago.
 just_finished() {
     jq -r --arg r "$1" --argjson since $(( ($(date +%s) - ${WATCH_SETTLE_SECONDS:-60}) * 1000 )) --args '
-        ([.data[]? | select(.id == $r) | .time.idle // 0] | first // 0) as $root
+        def idle: .time.idle // 0 | tonumber? // 0;
+        ([.data[]? | select(.id == $r) | idle] | first // 0) as $root
         | [.data[]? | select(.id as $i | $ARGS.positional | index($i))
-           | select((.time.idle // 0) > $root and (.time.idle // 0) > $since)] | length' "${@:2}" <<<"$all"
+           | select(idle > $root and idle > $since)] | length' "${@:2}" <<<"$all"
 }
 
 while :; do
@@ -258,6 +262,9 @@ while :; do
                                  at: ((.time.created / 1000) | floor | todate)}' <<<"$msgs")"
                 idle="$(jq -r '.data | (map(.type) | index("user")) as $u | .[0:$u]
                                | map(select(.type == "idle")) | first | .outcome // empty' <<<"$msgs")"
+                # A turn under way: time.busy later than time.idle (the newest idle message is then an
+                # earlier turn's, e.g. a second prompt on a review session).
+                [ "$(busy_count "$r")" -eq 0 ] || idle=
                 if [ -n "$rerr" ]; then
                     id="$(jq -r .id <<<"$rerr")"
                     if [ -n "$idle" ] || ! grep -qxF "$id" "${dirs[$tag]}/seen-errors" 2>/dev/null; then
@@ -265,9 +272,6 @@ while :; do
                         say "$tag BRIEF SESSION ERROR${idle:+ (idle, outcome=$idle)}: $rerr"; exit 9
                     fi
                 fi
-                # A turn under way: time.busy later than time.idle (the newest idle message is then an
-                # earlier turn's, e.g. a second prompt on a review session).
-                [ "$(busy_count "$r")" -eq 0 ] || idle=
                 if [ -n "$idle" ]; then
                     # A model that writes its tool calls as plain text (seen with MiMo) goes idle as
                     # "succeeded" without having run them: the brief did not finish.
@@ -279,11 +283,15 @@ while :; do
                             # Idle only when the whole tree is (#11): the last reply is final, no
                             # subagent session works, and none finished so recently that the brief's
                             # session has not yet taken up its result.
-                            [ "$(jq -r '.data | (map(.type) | index("user")) as $u | .[0:$u]
-                                  | map(select(.type == "assistant")) | first | .finish // empty' <<<"$msgs")" != tool-calls ] || continue
+                            # Each "continue" here goes on to this tree's subagent sessions: their errors
+                            # still count while the brief waits.
+                            if [ "$(jq -r '.data | (map(.type) | index("user")) as $u | .[0:$u]
+                                  | map(select(.type == "assistant")) | first | .finish // empty' <<<"$msgs")" = tool-calls ]; then
+                                waiting "$tag" "the last reply ended in tool calls and no turn is under way; a follow-up is expected"; continue
+                            fi
                             n="$(busy_count "${tree[@]:1}")"
                             if [ "$n" -gt 0 ]; then
-                                say "$tag waiting: the brief's session is idle, but $n subagent session(s) still work"; continue
+                                waiting "$tag" "the brief's session is idle, but $n subagent session(s) still work"; continue
                             fi
                             [ "$(just_finished "$r" "${tree[@]:1}")" -eq 0 ] || continue
                             want="$(cat "${dirs[$tag]}/verdict" 2>/dev/null || true)"

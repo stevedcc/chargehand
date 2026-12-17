@@ -411,4 +411,26 @@ test_a_verdict_counts_only_near_the_end_of_the_reply() {
     done
     text_reply $'Findings: none.\n\nReady to merge: yes\n\nThe minors can follow.'; watch 07a >/dev/null; assert_eq "a line after the verdict" "$?" "0"
 }
+
+test_a_verdict_split_over_two_lines() {
+    healthy; expects
+    for v in $'Ready to merge:\nyes.' $'**Ready to merge:**\n**No.**'; do
+        text_reply "$v"; watch 07a >/dev/null; assert_eq "verdict: ${v//$'\n'/ }" "$?" "0"
+    done
+    text_reply $'Ready to merge:\nyes.\n1\n2\n3\n4\n5'; watch 07a >/dev/null; assert_eq "too far from the end" "$?" "11"
+}
+test_a_wait_for_a_reply_that_called_tools_is_said_once() {
+    healthy; root_reply tool-calls
+    out="$(WATCH_MAX_SECONDS=2 WATCH_POLL_SECONDS=0 watch 07a)"
+    assert_eq "said once" "$(grep -c 'waiting: the last reply ended in tool calls' <<<"$out")" "1"
+}
+test_waiting_on_subagents_is_said_once_per_count_and_their_errors_still_count() {
+    healthy; local n; n=$(now_ms); root_reply stop; tree_times $((n - 9000)) $((n - 5000)) $((n - 8000)) 0
+    out="$(WATCH_MAX_SECONDS=2 watch 07a)"; assert_eq "said once" "$(grep -c 'subagent session(s) still work' <<<"$out")" "1"
+    fixture GET /api/session/s2/message "{\"data\": [{\"type\": \"assistant\", \"id\": \"m_e\", \"error\": {\"type\": \"x\", \"message\": \"boom\"}, \"time\": {\"created\": $n}}]}"
+    watch 07a >/dev/null; assert_eq "a subagent error is reported while the brief waits" "$?" "6"
+}
+test_a_settling_time_that_is_no_number_is_refused() {
+    healthy; out="$(WATCH_SETTLE_SECONDS=1m watch 07a 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "WATCH_SETTLE_SECONDS"
+}
 run_tests

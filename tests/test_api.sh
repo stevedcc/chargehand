@@ -167,6 +167,7 @@ test_post_body_that_is_not_a_file_says_so() {
 test_a_body_that_is_no_regular_file_is_refused() {
     start_api
     mkdir "$TEST_TMP/d"; mkfifo "$TEST_TMP/p"
+    if [ -d "$TEST_TMP/d" ] && [ -p "$TEST_TMP/p" ]; then ok "a folder and a FIFO to try"; else fail "a folder and a FIFO to try"; fi
     for b in "$TEST_TMP/d" "$TEST_TMP/p" /dev/null; do
         out="$(timeout 10 bash -c '. "$0/scripts/lib/harness.sh"; . "$0/scripts/lib/api.sh"; oc_api POST /x "$1"' "$HARNESS_ROOT" "$b" 2>&1)"
         assert_eq "refused: ${b##*/}" "$?" "2"

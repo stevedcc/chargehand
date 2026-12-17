@@ -44,15 +44,18 @@ fetch)
     # locks about half the time, so they queue on one lock, held for the fetch only.
     mkdir -p "$HARNESS_STATE_DIR/$project"
     refs() { git for-each-ref --format='%(refname:short) %(objectname)' refs/remotes/agent; }
-    before="$(refs)"
+    mkdir -p "$HARNESS_STATE_DIR/$project"; snapshot="$(mktemp "$HARNESS_STATE_DIR/$project/refs.XXXXXX")"
     ( flock -w 120 9 || die "timed out waiting for another fetch of $project"
+      refs > "$snapshot"   # inside the lock: another fetch's moves are not this one's
       git fetch --no-tags --upload-pack="git -c safe.directory=$clone upload-pack" agent "+refs/heads/*:refs/remotes/agent/*"
     ) 9>"$HARNESS_STATE_DIR/$project/repo.lock"
     # Each branch this fetch moved, with what it adds to the target.
     { while read -r ref _; do
           new="$(git log --oneline "$target..$ref" 2>/dev/null || true)"
-          [ -z "$new" ] || printf '\nNew on %s:\n%s\n' "$ref" "$new"
-      done < <(grep -vxF -f <(printf '%s\n' "$before") <(refs) || true); } | agent_text ;;
+          if [ -n "$new" ]; then printf '\nNew on %s:\n%s\n' "$ref" "$new"
+          else printf '\nMoved, nothing beyond %s: %s\n' "$target" "$ref"; fi
+      done < <(grep -vxF -f "$snapshot" <(refs) || true); } | agent_text
+    rm -f "$snapshot" ;;
 diff)
     [ -n "${1:-}" ] || die "usage: agent-sync.sh --project $project diff <ref>"
     git --no-pager diff --no-color --no-ext-diff "$target...$1" | agent_text ;;
