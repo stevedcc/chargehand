@@ -328,10 +328,11 @@ read -r -d '' VERIFY <<'EOF' || true
 set -euo pipefail
 # Every build, suite and E2E command runs under a timeout: a hung test (a stuck container, a
 # suspend) must end the verify, not wait for the orchestrator's own limit. A timeout is a failure.
+exec 7>&1   # the script's own output: what goes here is not filtered with a suite's
 run_limited() {   # run_limited "<command>"
     local rc=0
     timeout -k 30 "${VERIFY_TIMEOUT_MIN}m" bash -c "$1" || rc=$?
-    if [ "$rc" -eq 124 ]; then echo "TIMED OUT after ${VERIFY_TIMEOUT_MIN} min: $1"; fi
+    if [ "$rc" -eq 124 ]; then echo "TIMED OUT after ${VERIFY_TIMEOUT_MIN} min: $1" >&7; fi
     return "$rc"
 }
 stop_e2e() {
@@ -343,6 +344,9 @@ stop_e2e() {
 }
 git -c core.hooksPath=/dev/null clone -q --no-checkout "$SRC" "$VERIFY_DIR"
 cd "$VERIFY_DIR"
+# A commit of the owner's side (pushed to the mirror) the agent clone has not fetched.
+git cat-file -e "$SHA^{commit}" 2>/dev/null || [ -z "${UPSTREAM:-}" ] \
+    || git -c core.hooksPath=/dev/null fetch -q "$UPSTREAM" '+refs/heads/*:refs/remotes/mirror/*'
 git -c core.hooksPath=/dev/null checkout -q --detach "$SHA"
 echo "Verifying $(git log --oneline -1)"
 status=0
@@ -383,7 +387,7 @@ claude)
     exit $? ;;
 verify)
     # Not exec'd: the launcher keeps the lock on fd 8 while bwrap runs (and bwrap does not get it).
-    bwrap "${args[@]}" --setenv VERIFY_TIMEOUT_MIN "$VERIFY_TIMEOUT_MIN" --setenv SRC "$AGENT_CLONE" --setenv SHA "$sha" --setenv VERIFY_DIR "$VERIFY_DIR" \
+    bwrap "${args[@]}" --setenv VERIFY_TIMEOUT_MIN "$VERIFY_TIMEOUT_MIN" --setenv SRC "$AGENT_CLONE" --setenv SHA "$sha" --setenv VERIFY_DIR "$VERIFY_DIR" --setenv UPSTREAM "$MIRROR" \
         --setenv TEST_FILTER "$TEST_FILTER" --setenv VERIFY_BUILD "$VERIFY_BUILD" --setenv VERIFY_TESTS "$VERIFY_TESTS" \
         --setenv E2E_COMMAND "$E2E_COMMAND" --setenv E2E_VERIFY_FIRST "$E2E_VERIFY_FIRST" \
         --setenv E2E_INSTANCES "$E2E_INSTANCES" --setenv E2E_STOP "$E2E_STOP" \
