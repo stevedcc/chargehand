@@ -6,6 +6,7 @@ set -euo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
 . "$HARNESS_ROOT/scripts/lib/models.sh"
+. "$HARNESS_ROOT/scripts/lib/render.sh"
 project=; roles=(); paid=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -19,6 +20,7 @@ done
 [ -n "$project" ] || die "--project is required"
 eff="$(models_effective "$project" "${roles[@]}")"
 models_render "$eff" $paid
+env_drift "$project" >&2
 # The brief writer needs this before writing: write at the level of the model that needs the most.
 detail="$(jq -r '.implementer // [] | .[]' <<<"$eff" | while IFS= read -r m; do printf '`%s` %s\n' "$m" "$(models_detail "$m")"; done)"
 [ -z "$detail" ] || echo "Brief detail: ${detail//$'\n'/; }"

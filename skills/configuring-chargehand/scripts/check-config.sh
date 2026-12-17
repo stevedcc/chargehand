@@ -8,6 +8,7 @@ HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
 . "$HARNESS_ROOT/scripts/lib/api.sh"
 . "$HARNESS_ROOT/scripts/lib/models.sh"
+. "$HARNESS_ROOT/scripts/lib/render.sh"
 models_list() {
     oc_api GET /api/model 2>/dev/null | jq -c '[(.data // [])[] | select(.enabled != false)
         | {key: "\(.providerID)/\(.modelID)", value: .family}] | from_entries'
@@ -50,5 +51,6 @@ if [ -f "$c" ] && jq -e '.server_password | type == "object"' "$c" >/dev/null 2>
         *) note=" (note: the server did not answer, status $src; password and model families not checked)" ;;
     esac
 fi
+[ "${1:-}" != --project ] || env_drift "${2:-}"
 if [ "${#problems[@]}" -eq 0 ]; then echo "chargehand config complete$note"; exit 0; fi
 printf '%s\n' "${problems[@]}"; exit 3

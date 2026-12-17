@@ -103,6 +103,18 @@ render_env() {
     fi
 }
 
+# env_drift NAME: one warning line when the root-owned settings setup installed for project NAME
+# ($CHARGEHAND_ETC/NAME.env) are not what projects/NAME.json renders to now (a rename or an edit,
+# setup not run again). Quiet when nothing is installed, or the project file cannot be rendered.
+env_drift() {
+    local env="${CHARGEHAND_ETC:-/etc/chargehand}/$1.env" now keys
+    [ -r "$env" ] || return 0
+    now="$( (render_env "$(project_file "$1")" "$1") 2>/dev/null)" || return 0
+    # The keys of the lines only one side has.
+    keys="$(diff <(printf '%s\n' "$now") "$env" | sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')" || true
+    [ -z "$keys" ] || echo "warning: $1: the installed settings differ from projects/$1.json (${keys% }): run setup-agent-user.sh --project $1 again"
+}
+
 # render_sudoers OWNER AGENT LAUNCHER PROJECT...: the owner may run only the launcher's fixed forms
 # (the --claude form too when config.json has "claude_code").
 render_sudoers() {
