@@ -152,7 +152,7 @@ models_render() {
         "Models for this brief. Use exactly these; switch to a fallback only on a quota, rate-limit or authentication error, and record the switch and the error in your completion report:",
         line("this session and its implementer subagents"; "implementer"),
         line("per-task reviews and re-reviews"; "task_review"),
-        line("final whole-branch review"; "final_review"),
+        "- final whole-branch review: not yours. The orchestrator has two OpenCode models of other families review it after you report.",
         "- If you switch to a fallback, the reviewer must still be from a different family than the model that wrote the code; if none is left, stop and report. On a quota error with no flat-rate fallback left, stop and report.",
         "- pattern-applier: pinned in its agent definition; do not override it.",
         "Allowed providers: " + ([$s | to_entries[] | select((.value.ends // "9999-12-31") >= $today) | "`\(.key)/`"] | join(", ")) + ". Never any other provider."
@@ -218,7 +218,7 @@ models_render_claude() {
         "Models for this brief:",
         "- this session and its Task subagents: Claude Code, `\($m)` (the launcher pins it; never pass another model to a subagent).",
         "- per-task reviews: the task reviewer of the superpowers skill you follow, if it has one; no others. A review the brief asks for after a named item is the orchestrator'"'"'s (\(first_live("task_review"))).",
-        "- final whole-branch review: not yours. The orchestrator has it done once by an OpenCode model of another family (\(first_live("final_review"))) after you report.",
+        "- final whole-branch review: not yours. The orchestrator has two OpenCode models of other families review it after you report, the first of them from the final_review role (\(first_live("final_review"))).",
         "- On a quota, rate-limit or authentication error, stop and report: the orchestrator resumes the session."
     ' "$HARNESS_CONFIG_DIR/models.json"
 }

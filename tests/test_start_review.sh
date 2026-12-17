@@ -360,4 +360,16 @@ test_a_long_report_keeps_its_first_rulings_too() {
     assert_contains "says it was cut" "$(launched)" "middle cut"
     assert_eq "bounded" "$(( $(launched | wc -c) < 66000 ))" "1"
 }
+
+# A branch that holds nothing past the base (an OpenCode brief's owner-side brief/<tag>) would get
+# two clean reviews of an empty diff.
+test_a_tip_that_is_the_base_is_refused_before_anything_is_pushed() {
+    start_api; setup_review feat/x
+    tip="$(git -C "$HOME/repo" rev-parse feat/x)"
+    for base in "$tip" "${tip:0:8}"; do
+        out="$(bash "$SCRIPT" --project demo --tag 07a --branch feat/x --base "$base" --role final_review --prompt "$TEST_TMP/prompt.md" 2>&1)"
+        assert_eq "exit 2" "$?" "2"; assert_contains "says why" "$out" "nothing to review"
+    done
+    assert_not_contains "no session" "$(requests)" '"path": "/api/session"'
+}
 run_tests

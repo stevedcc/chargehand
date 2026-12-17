@@ -89,14 +89,9 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   To stop a run the watcher gave up on (7, or 9 while it lives): `kill` the PID in `claude.pid`
   (first line; check the start time on the second line still matches `/proc/<pid>/stat` field 22),
   then resume.
-- **Reviews:** after exit 0, one `final_review` of the whole branch by the OpenCode reviewers, as
-  for a Claude-subagent branch. The commits
-  are in the agent clone, so bring the tip into a local branch of its own first (`brief/<tag>` in
-  the owner repo holds only the brief): `agent-sync.sh --project <p> fetch`, then
-  `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
-  `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role final_review ...`.
-  Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
-  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`.
+- **Reviews:** after exit 0, the two-model final review (below), which also says how to bring the
+  tip into the owner repo; after fixes, its step 4, not a new review. Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any
+  branch reviewed this way.
 - **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
   `claude-send.sh`): `bash
   scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
@@ -130,7 +125,7 @@ review session fetches the tip into the agent clone as `review/<tag>-<sha7>`; th
 `<tag>-review` state folder. Use that name, never a guess: `agent-sync.sh fetch`, `diff` and `verify`
 take `agent/review/<tag>-<sha7>`, `accept` takes `review/<tag>-<sha7>`. (An OpenCode implementer's
 branch is `agent/brief/<tag>` / `accept brief/<tag>`.) After the implementer fixes findings, never
-start a second review for the new tip: run `bash scripts/start-review.sh --refetch --project <p>
+start a new review for the new tip (and refetch each arm): run `bash scripts/start-review.sh --refetch --project <p>
 --tag <tag> --branch brief/<tag> --extra "<what to check>"` (or `--prompt <file>`), which pushes it,
 sends the existing review session the re-review (the delta `<old>..<new>` since the tip it last
 reviewed, and the implementer's report), and prints the new ref; use that one (the old one is stale).
@@ -145,14 +140,28 @@ brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the revi
 For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
 it only where it says `{REPORT}`. The script warns when there is none.
 
-## How often to review
-As superpowers does it: task reviews are the implementer's skill's, and there is one review of the
-whole branch, by another model family, with no review of your own after each item. Who runs it:
-- **OpenCode implementer:** the implementer, as its skill's final review (the launch message names
-  the model). Don't add one.
-- **Claude (sandbox or subagent):** you, when the brief is done (`--role final_review`); fixes go
-  back to the same review session.
-`--role task_review` is for a brief that asks for a review of a named item before going on.
+## The final review: two models, one round
+Every brief (OpenCode or Claude) gets one round of final review of the whole branch, run by you
+when the brief is done, by **two** models of different families that are also not the
+implementer's: they complement each other. Implementers don't run their own final review.
+1. `start-review.sh ... --role final_review` for the first.
+2. The same again with `--arm second --model <provider/model>` for the second: the next model in
+   `final_review` (else `task_review`) of a family the first did not use. Each script says which
+   model it took; a busy limit can change the first's, so choose the second after it.
+3. When both have reported, cross-examine (below), then send the implementer one merged list.
+4. Fixes go back to **both** sessions: `start-review.sh --refetch ...` and again with `--arm second`.
+   Without the arm the second reviewer never sees them.
+
+`--branch` is always a branch of the owner repo, and an implementer's commits are in the agent
+clone, so bring the tip over first, for OpenCode and sandbox-Claude alike: `agent-sync.sh --project
+<p> fetch`, `git -C <owner repo> branch -f review-of/<tag> agent/brief/<tag>`, then
+`--branch review-of/<tag> --base <brief commit>` (again before each `--refetch`). For those two, never pass
+`brief/<tag>`: in the owner repo it holds only the brief. (A Claude subagent commits in the owner
+repo, so its own branch is the one to pass: "Branches implemented outside the sandbox".) A brief is not
+reviewed until both have reported: if one dies, restart it or take another model; if no second
+model of another family is left, stop and tell the owner (pay-per-use needs their yes).
+Task reviews are the implementer's skill's (a Claude subagent can start no reviewer, so has none):
+add none of your own after each item. `--role task_review` is for a brief that asks for a review of a named item before going on.
 
 ## Two reviewers: cross-examine after the first round
 The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
@@ -199,7 +208,7 @@ one for the same tag refuses to start (exit 2, pid file `watch.pid` in the brief
 stop the old one first. The watcher reads messages newest-first by `time.created`, so it does not
 depend on the order the server lists them in.
 
-| 0 idle | The outcome is a success (`succeeded`) and the whole session tree is idle (it says "waiting" while the brief's session is idle but subagents still work): `verifying-and-accepting`. Exit 0 is never an idle that ended in an error: those are exit 9. |
+| 0 idle | The outcome is a success (`succeeded`) and the whole session tree is idle (it says "waiting" while the brief's session is idle but subagents still work): for an implementer, the final review (above; after fixes, its step 4), then `verifying-and-accepting`. Exit 0 is never an idle that ended in an error: those are exit 9. |
 | 1 timeout | nothing happened; restart the watcher |
 | 2 usage error | the watcher did not start: no `sid` for a tag, a bad tag or project, bad config, or the brief is already being watched. The message says which; fix it, then start the watcher. (A script `die` anywhere uses 2.) |
 | 4 permission | (only requests from the watched briefs' sessions stop the watcher; a request from any other session is printed once as information and answered by whoever runs that session) read the resource; `bash scripts/answer.sh permission <s> <id> once\|reject "<why>"`. Never allow paths outside the clone and `/tmp`. These rules are guard rails, not a boundary: the agent runs as the same user as the OpenCode server and can read its password, so it could answer its own requests. The boundary is the agent user, the sandbox and your diff review. |

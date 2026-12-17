@@ -72,6 +72,15 @@ test_launch_message_keeps_the_reviewers_independent_on_a_fallback() {
     out="$(HARNESS_TODAY=2026-10-10 models_render "$(models_effective p)")"
     assert_contains "fallback rule" "$out" "If you switch to a fallback, the reviewer must still be from a different family than the model that wrote the code; if none is left, stop and report."
 }
+# One round of final review, by two models, run by the orchestrator for every engine.
+test_the_final_review_is_the_orchestrators_by_two_models() {
+    write_models "$MODELS"; write_project p '{}'
+    out="$(HARNESS_TODAY=2026-10-10 models_render "$(models_effective p)")"
+    assert_contains "not the implementer's" "$out" "- final whole-branch review: not yours. The orchestrator has two OpenCode models of other families review it after you report."
+    out="$(HARNESS_TODAY=2026-10-10 models_render_claude "$(models_effective p)" claude-sandbox/opus)"
+    assert_contains "two for Claude too" "$out" "The orchestrator has two OpenCode models of other families review it after you report"
+    assert_not_contains "no model for the implementer to run" "$(HARNESS_TODAY=2026-10-10 models_render "$(models_effective p)")" 'final whole-branch review: `'
+}
 test_the_example_passes_its_own_check_without_a_server() {
     cp "$HARNESS_ROOT/examples/models.json" "$HARNESS_CONFIG_DIR/models.json"; write_project p '{}'
     assert_eq "no problem with families from the id prefix" "$(HARNESS_TODAY=2026-10-10 models_check "$(models_effective p)" '{}')" ""

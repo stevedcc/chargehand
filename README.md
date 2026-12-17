@@ -34,7 +34,7 @@ instead of upgrading the one you have:
   tests) runs on subscriptions you already pay for, through OpenCode. Claude Code only plans,
   watches and accepts. Nothing is billed per token, and nothing runs into overage. Each brief's
   cost is still measured, per model, as a share of each plan, so you know what a feature costs.
-- **The right model for each job.** A strong model implements; task reviews and the final review
+- **The right model for each job.** A strong model implements; task reviews, and the final review by two different models,
   go to models from a **different family** than the implementer (Chargehand refuses an allocation
   where any reviewer model shares a family with any implementer model, fallbacks included, so a
   model never grades its own work); repetitive mechanical edits go
@@ -85,7 +85,7 @@ through `accept`. On the orchestrating side, Claude Code with Superpowers' `brai
  you ──▶ Claude Code ── writes brief ──▶ start-brief ──▶ OpenCode session (agent user, sandbox)
                                                           ├─ implementer subagents
                ▲                                           ├─ task reviewers
-               │                                           └─ final reviewer
+               │                                           └─ (then two final reviewers)
          watch ┤◀── stalls, errors, questions, permissions ┘
                │
                ▼
