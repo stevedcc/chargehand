@@ -187,6 +187,8 @@ test_send_refuses_bad_use() {
 test_a_write_the_run_does_not_take_marks_the_channel_broken() {
     setup_project
     FAKE_SLEEP=30 start >/dev/null 2>&1; assert_eq "launch: exit 0" "$?" "0"
+    # The fake run reads only its first line: wait for that, or a head still reading takes more.
+    for _ in $(seq 100); do [ -s "$TEST_TMP/first.message" ] && break; sleep 0.1; done
     m="$(head -c 40000 /dev/zero | tr '\0' a)"
     CLAUDE_SEND_TIMEOUT=2 send --text "$m" >/dev/null 2>&1; assert_eq "first fits in the pipe" "$?" "0"
     out="$(CLAUDE_SEND_TIMEOUT=2 send --text "$m" 2>&1)"; assert_eq "second: the run does not read, exit 2" "$?" "2"
