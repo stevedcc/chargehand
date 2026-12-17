@@ -187,4 +187,72 @@ test_a_claude_sandbox_implementer_is_refused_here() {
     out="$(bash "$SCRIPT" --project demo --tag 07a --brief docs/briefs/07a.md --role implementer=claude-sandbox/opus --dry-run 2>&1)"
     assert_eq "exit 2" "$?" "2"; assert_contains "points to the right script" "$out" "launch with start-sandbox-claude-brief.sh"
 }
+
+# brief_text TEXT: replace the brief on brief/07a.
+brief_text() {
+    g -C "$HOME/repo" switch -q brief/07a; printf '%b\n' "$1" > "$HOME/repo/docs/briefs/07a.md"
+    g -C "$HOME/repo" commit -q -am detail; g -C "$HOME/repo" switch -q main
+}
+launch() { bash "$SCRIPT" --project demo --tag 07a --brief docs/briefs/07a.md --no-push "$@" 2>&1; }
+level() { write_models "$(jq --arg m "$1" --arg l "$2" '.brief_detail[$m] = $l' "$HARNESS_CONFIG_DIR/models.json")"; }
+
+test_a_light_brief_to_a_full_implementer_is_refused_unless_forced() {
+    start_api; setup_project; brief_text '# Brief\nDetail: light\n\n## Item 1'
+    fixture POST /api/session '{"data": {"id": "ses_new"}}'; fixture POST /api/session/ses_new/prompt '{"data": {"id": "msg_1"}}'
+    out="$(launch)"; assert_eq "refused" "$?" "2"
+    assert_contains "names both levels" "$out" "the brief is light but go/mimo-v2.6-pro needs full"
+    assert_contains "names --force" "$out" "--force"
+    assert_not_contains "no session created" "$(requests)" '"/api/session'
+    out="$(launch --dry-run)"; assert_eq "dry run says so too" "$?" "2"
+    out="$(launch --force)"; assert_eq "forced" "$?" "0"
+    assert_contains "still says so" "$out" "the brief is light but go/mimo-v2.6-pro needs full"
+}
+test_a_full_brief_to_a_light_implementer_warns_and_launches() {
+    start_api; setup_project; level go/mimo-v2.6-pro light; brief_text '# Brief\nDetail: full\n\n## Item 1'
+    out="$(launch --dry-run)"; assert_eq "launches" "$?" "0"
+    assert_eq "one warning line" "$(grep -c 'more detail than go/mimo-v2.6-pro needs' <<<"$out")" "1"
+    brief_text '# Brief\nDetail: light\n\n## Item 1'
+    out="$(launch --dry-run)"; assert_eq "light to light" "$?" "0"
+    assert_not_contains "no detail warning" "$out" "chargehand: warning:"
+}
+test_a_brief_without_a_detail_line_warns_and_reads_as_full() {
+    start_api; setup_project
+    out="$(launch --dry-run)"; assert_eq "launches" "$?" "0"
+    assert_contains "warns" "$out" 'has no "Detail:" line'
+    brief_text '# Brief\n\n## Item 1\nDetail: light'      # below the header: not a declaration
+    out="$(launch --dry-run)"; assert_eq "still full" "$?" "0"
+    assert_contains "warns" "$out" 'has no "Detail:" line'
+    brief_text '# Brief\nDetail: lite\n'
+    out="$(launch --dry-run)"; assert_eq "an unknown level is refused" "$?" "2"
+    assert_contains "says which" "$out" '"Detail: lite"'
+}
+test_resume_on_a_fallback_checks_the_fallback() {
+    start_api; setup_project; level go/mimo-v2.6-pro light; brief_text '# Brief\r\nDetail: light\r\n'
+    fixture POST /api/session '{"data": {"id": "ses_new"}}'; fixture POST /api/session/ses_new/prompt '{"data": {"id": "msg_1"}}'
+    launch >/dev/null; assert_eq "launched" "$?" "0"
+    out="$(launch --resume --role implementer=km/glm-5.4)"; assert_eq "refused" "$?" "2"
+    assert_contains "names the fallback" "$out" "km/glm-5.4 needs full"
+    assert_eq "old session kept" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a/sid")" "ses_new"
+}
+
+test_a_detail_line_that_is_nearly_right_is_refused() {
+    start_api; setup_project
+    for t in '# Brief\ndetail: light' '# Brief\n**Detail:** light' '# Brief\n Detail: light' '# Brief\n- Detail : light' '# Brief\nDetails: light' \
+             '# Brief\nDetail: medium' '# Brief\n  ## Item 1\nDetail: light\n## Item 2\nx' '# Brief\n### Item 1\nDetail: light'; do
+        brief_text "$t"; out="$(launch --dry-run)"; rc=$?
+        case "$t" in *'## Item 1'*) assert_eq "launches: $t" "$rc" "0"
+                assert_contains "an indented or deeper heading ends the header" "$out" 'has no "Detail:" line' ;;
+            *) assert_eq "refused: $t" "$rc" "2"; assert_contains "for the line: $t" "$out" "chargehand: the brief says" ;; esac
+    done
+    brief_text '# Brief\nThe details: see below.\n'
+    out="$(launch --dry-run)"; assert_eq "prose is not a declaration" "$?" "0"
+}
+test_a_fallback_that_needs_more_detail_is_named_at_launch() {
+    start_api; setup_project; brief_text '# Brief\nDetail:light '
+    write_models "$(jq '.roles.implementer = ["go/mimo-v2.6-pro", "km/glm-5.4"] | .brief_detail = {"go/mimo-v2.6-pro": "light"}' <<<"$MODELS")"
+    out="$(launch --dry-run)"; assert_eq "launches" "$?" "0"
+    assert_contains "warns" "$out" "the brief is light but fallback km/glm-5.4 needs full"
+    write_models "$(jq '.brief_detail["km/glm-5.4"] = "light"' "$HARNESS_CONFIG_DIR/models.json")"
+    out="$(launch --dry-run)"; assert_not_contains "a light fallback" "$out" "needs full"
+}
 run_tests

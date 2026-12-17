@@ -12,7 +12,9 @@
 # (claude-send.sh --stop).
 # Usage: start-sandbox-claude-brief.sh --project <name> --tag <tag> --brief <path in repo>
 #        [--role implementer=claude-sandbox/<model>] [--first-instance K] [--extra <text>]
-#        [--no-push] [--resume] [--dry-run]
+#        [--no-push] [--resume] [--dry-run] [--force]
+# --force: launch although the brief's "Detail:" line is lighter than the implementer needs
+# (models.json's brief_detail).
 # --resume: a new run that continues the recorded session (claude --resume <sid>), for findings to
 # fix (put them in --extra) or after an error or quota stop. The previous run's files become
 # stream.jsonl.prev<n>, stderr.log.prev<n>, sid.prev<n> and launch.txt.prev<n>. A run that ended
@@ -25,7 +27,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS_ROOT="$(cd "$here/../../.." && pwd)"
 for lib in harness models render claude; do . "$HARNESS_ROOT/scripts/lib/$lib.sh"; done
 
-project= tag= brief= extra= first= push=1 dry=0 resume=0 relaunch=0; roles=()
+project= tag= brief= extra= first= push=1 dry=0 resume=0 relaunch=0 force=0; roles=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --project) project="$2"; shift 2 ;;
@@ -37,7 +39,8 @@ while [ $# -gt 0 ]; do
         --no-push) push=0; shift ;;
         --resume) resume=1; shift ;;
         --dry-run) dry=1; shift ;;
-        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --force) force=1; shift ;;
+        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done
@@ -91,6 +94,7 @@ problems="$(models_check "$eff" "$(bash "$HARNESS_ROOT/skills/configuring-charge
 [ -z "$problems" ] || die "model allocation: $problems (see models.sh --project $project)"
 impl="$(models_claude_pick "$eff")"
 model="${impl#"$CLAUDE_ENGINE"/}"
+brief_detail_check "$impl" "$repo" "$tag" "$target" "$brief" "$force"
 
 e2e="$(project_get "$project" e2e_command "")"
 n="$(project_get "$project" e2e_instances_per_run 3)"

@@ -17,6 +17,9 @@ parent misses a dead subagent.
    committed on `brief/<tag>` in the owner repo, see `writing-briefs`; pushes the target branch
    and `brief/<tag>` first, pins models, sends the launch message, saves the session id). `--help` for the
    rest; `--dry-run` shows the message.
+   All launchers refuse a brief whose `Detail:` line is lighter than the implementer needs
+   (`writing-briefs`, "Detail"): add the detail or name another implementer; `--force` only if
+   the owner or you accept the drift risk. `start-claude-brief.sh` checks only with `--model`.
    Every session `start-brief.sh` and `start-review.sh` create starts in the project's agent clone
    (`location.directory` in the create request; without it OpenCode uses the server's own
    directory, the first project it mounted). Both refuse (exit 2) when the server that

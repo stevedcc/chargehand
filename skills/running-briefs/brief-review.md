@@ -9,6 +9,7 @@ You are reviewing the **brief** `{BRIEF}` for {TAG}, before anyone implements it
 - Its design works and agrees with AGENTS.md; its numbers are right.
 - Nothing an implementer must guess, and no two requirements that contradict each other.
 - Every requirement has a test that would fail if it were got wrong, including the case most likely to be got wrong.
+- A brief that says `Detail: light` leaves how to build it to the implementer on purpose: don't ask for design it omits; its rules and test rows carry more weight.
 
 {EXTRA}
 

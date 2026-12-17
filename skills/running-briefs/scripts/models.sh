@@ -19,6 +19,9 @@ done
 [ -n "$project" ] || die "--project is required"
 eff="$(models_effective "$project" "${roles[@]}")"
 models_render "$eff" $paid
+# The brief writer needs this before writing: write at the level of the model that needs the most.
+detail="$(jq -r '.implementer // [] | .[]' <<<"$eff" | while IFS= read -r m; do printf '`%s` %s\n' "$m" "$(models_detail "$m")"; done)"
+[ -z "$detail" ] || echo "Brief detail: ${detail//$'\n'/; }"
 if jq -e '(.implementer // [])[0] // "" | startswith("claude-sandbox/")' <<<"$eff" >/dev/null; then
     echo "Engine: the implementer is Claude Code in the sandbox ($(jq -r '.implementer[0]' <<<"$eff")): launch with start-sandbox-claude-brief.sh, not start-brief.sh"
 fi

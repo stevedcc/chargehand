@@ -73,4 +73,35 @@ test_a_project_without_e2e_needs_no_instances() {
     out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md 2>/dev/null)"
     assert_eq "ok" "$?" "0"; assert_not_contains "no E2E sentence" "$out" "Run E2E"
 }
+
+test_the_brief_detail_level_is_checked_when_the_model_is_named() {
+    setup_claude; g -C "$W" switch -q brief/09a; printf '# 09a\nDetail: light\n' > "$W/docs/09a.md"
+    g -C "$W" commit -q -am light; g -C "$W" switch -q main
+    write_models '{"subscriptions": {"go": {}}, "brief_detail": {"claude-subagent/opus": "light"}}'
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 --model claude-subagent/sonnet 2>&1)"
+    assert_eq "refused" "$?" "2"; assert_contains "says why" "$out" "the brief is light but claude-subagent/sonnet needs full"
+    assert_eq "no worktree left" "$(ls -d "$W/.worktrees/09a" 2>/dev/null)" ""
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 --model claude-subagent/opus 2>"$TEST_TMP/err")"
+    assert_eq "a light model" "$?" "0"
+    assert_not_contains "no warning" "$(cat "$TEST_TMP/err")" "needs"
+    g -C "$W" worktree remove --force .worktrees/09a
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 2>"$TEST_TMP/err")"
+    assert_eq "no model named: launches" "$?" "0"
+    g -C "$W" worktree remove --force .worktrees/09a
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 --model claude-subagent/sonnet --force 2>&1)"
+    assert_eq "forced" "$?" "0"
+    g -C "$W" worktree remove --force .worktrees/09a
+    mv "$HARNESS_CONFIG_DIR/models.json" "$TEST_TMP/m"
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 --model claude-subagent/opus 2>&1)"
+    assert_eq "no models.json" "$?" "2"; assert_contains "says so plainly" "$out" "chargehand: missing config file"
+    echo '{"brief_detail": {"x": "medium"}}' > "$HARNESS_CONFIG_DIR/models.json"
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 --model x 2>&1)"
+    assert_contains "an undefined level dies" "$out" '"medium" is not light or full'
+    assert_not_contains "--help ends with the comment" "$(bash "$SCRIPT" --help)" "set -euo"
+    assert_contains "--help has the last comment line" "$(bash "$SCRIPT" --help)" "stderr gets the worktree"
+    assert_contains "so has the sandbox launcher's" "$(bash "$(dirname "$SCRIPT")/start-sandbox-claude-brief.sh" --help)" "Exit 2 on a usage"
+    mv "$TEST_TMP/m" "$HARNESS_CONFIG_DIR/models.json"
+    out="$(bash "$SCRIPT" --project demo --tag 09a --brief docs/09a.md --first-instance 30 2>"$TEST_TMP/err")"
+    assert_contains "says it was not checked" "$(cat "$TEST_TMP/err")" "light brief, not checked against an implementer: pass --model"
+}
 run_tests
