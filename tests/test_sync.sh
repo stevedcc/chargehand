@@ -359,6 +359,7 @@ test_a_long_failing_list_keeps_the_last_and_says_how_many_more() {
 test_a_launcher_that_sends_no_full_output_is_said() {
     repos; fake_sudo 0
     out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_contains "says so" "$out" "re-run setup-agent-user.sh"
+    for rc in 3 1; do fake_sudo $rc; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "not when nothing was verified ($rc)" "$out" "re-run setup"; done
     fake_verify 0; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "quiet with a current one" "$out" "re-run setup"
 }
 run_tests

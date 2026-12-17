@@ -375,7 +375,7 @@ done 3<<<"$VERIFY_TESTS"
 if [ -n "$E2E_COMMAND" ]; then
     # Instances a killed earlier verify left on this range would fail this run on ports in use.
     stop_e2e
-    trap 'stop_e2e || echo "chargehand: could not stop the E2E instances" >&7; dump_full' EXIT
+    trap 'stop_e2e || { echo "chargehand: could not stop the E2E instances" >&7 || true; }; dump_full' EXIT
     cmd="${E2E_COMMAND//\{N\}/$E2E_INSTANCES}"; cmd="${cmd//\{K\}/$E2E_VERIFY_FIRST}"
     run_limited "$cmd" 2>&1 | tee -a "$full" | grep -E -A1 "$TEST_FILTER" || status=1
     [ "${PIPESTATUS[0]}" -eq 0 ] || status=1

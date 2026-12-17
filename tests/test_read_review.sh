@@ -16,6 +16,7 @@ test_prints_the_whole_reply_since_the_last_prompt() {
     out="$(read_review 07a-review 2>"$TEST_TMP/err")"; assert_eq "exit 0" "$?" "0"
     assert_eq "oldest first, agent escapes stripped" "$out" $'I1 Important: x hidden\nReady to merge: yes'
     assert_eq "nothing on stderr" "$(cat "$TEST_TMP/err")" ""
+    assert_contains "asks for no more than the server's maximum, 200 (more is refused)" "$(requests)" '"query": "limit=200"'
 }
 test_says_when_the_reply_is_unfinished_or_empty() {
     session '[{"type":"assistant","time":{"created":30},"content":[{"type":"text","text":"so far"}]},{"type":"user","time":{"created":20}}]'

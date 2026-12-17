@@ -130,7 +130,7 @@ verify)
         sleep "$poll"
     done
     # A sandbox launcher older than these scripts sends only what its filter keeps.
-    if [ -z "$lane" ] && [ -s "$log" ] && ! grep -aqE '^chargehand: log key [0-9a-f]+$' "$log"; then
+    if [ -z "$lane" ] && { [ "$rc" = 0 ] || [ "$rc" = 10 ]; } && ! grep -aqE '^chargehand: log key [0-9a-f]+$' "$log"; then
         echo "chargehand: the log holds only the filtered output: re-run setup-agent-user.sh to update the launcher"
     fi
     # Named from the whole log, so an output filter can never hide them. A project whose tests

@@ -22,7 +22,7 @@ done
 [ -n "$project" ] && [ -n "$tag" ] || die "--project and a brief tag are required"
 dir="$(brief_dir "$project" "$tag")"
 [ -s "$dir/sid" ] || die "no session for brief $tag ($dir/sid)"
-msgs="$(oc_api GET "/api/session/$(<"$dir/sid")/message?limit=1000")" \
+msgs="$(oc_api GET "/api/session/$(<"$dir/sid")/message?limit=200")" \
     || { echo "chargehand: could not read the messages of $tag" >&2; exit 1; }
 text="$(oc_reply_text <<<"$msgs")"
 [ -n "${text//[[:space:]]/}" ] || { echo "chargehand: $tag has no reply yet" >&2; exit 1; }
