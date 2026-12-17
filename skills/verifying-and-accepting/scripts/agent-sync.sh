@@ -93,7 +93,11 @@ verify)
     log="$logdir/${sha:0:12}-$(date +%Y%m%dT%H%M%S)-$$.log"; : > "$log"
     { ls -1t "$logdir"/*.log | tail -n +21 | xargs -r -d '\n' rm -f; } || true
     keep_log() {
-        LC_ALL=C awk -v f="$log" '{ print >> f } $0 == "=== chargehand: full output ===" { hide = 1 } !hide { print; fflush() }'
+        # The marker counts only with the key the launcher announced first (the first such line).
+        LC_ALL=C awk -v f="$log" '{ print >> f }
+            key == "" && /^chargehand: log key [0-9a-f]+$/ { key = $4; next }
+            key != "" && $0 == "=== chargehand: full output " key " ===" { hide = 1 }
+            !hide { print; fflush() }'
     }
     poll="${CHARGEHAND_VERIFY_POLL_SEC:-30}"; deadline=$(( $(date +%s) + ${CHARGEHAND_VERIFY_WAIT_MAX_SEC:-7200} )); told=0
     if [ -n "$lane" ]; then
@@ -129,8 +133,13 @@ verify)
     # print another form sets "failed_test_pattern" (an ERE matching the line).
     if [ "$rc" = 10 ]; then
         pattern="$(project_get "$project" failed_test_pattern '^[[:space:]]*Failed [^[:space:]]+ \[|^not ok |^FAILED |^--- FAIL: |^[[:space:]]+FAIL  ')"
-        failing="$(grep -aE -- "$pattern" "$log" | sed 's/^[[:space:]]*//' | awk '!seen[$0]++' | head -50 || true)"
-        [ -z "$failing" ] || { echo "Failing tests:"; sed 's/^/  /' <<<"$failing"; }
+        failing="$(grep -aE -- "$pattern" "$log" | sed 's/^[[:space:]]*//' | awk '!seen[$0]++' || true)"
+        if [ -n "$failing" ]; then
+            count="$(wc -l <<<"$failing")"
+            echo "Failing tests (as the suites printed them):"
+            [ "$count" -le 50 ] || echo "  ($((count - 50)) earlier ones are in the log)"
+            tail -n 50 <<<"$failing" | sed 's/^/  /'
+        fi
     fi
     [ ! -s "$log" ] || echo "chargehand: full output: $log"
     case "$rc" in

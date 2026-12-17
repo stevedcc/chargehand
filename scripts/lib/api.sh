@@ -82,7 +82,7 @@ server_password_value() {
             # A command may unlock a hardware vault, which fails when two calls overlap: the API
             # lock, as for the wrapper form. 9>&-: nothing it starts keeps the lock.
             mkdir -p "$HARNESS_STATE_DIR"
-            pw="$( { flock -w "${HARNESS_API_LOCK_WAIT:-120}" 9 || exit 75; "${cmd[@]}" 9>&-; } 9>"$HARNESS_STATE_DIR/api.lock")" || rc=$?
+            pw="$( { flock -w "${HARNESS_API_LOCK_WAIT:-120}" 9 || exit 75; "${cmd[@]}" 9>&- || exit 1; } 9>"$HARNESS_STATE_DIR/api.lock")" || rc=$?
             if [ "$rc" -eq 75 ]; then echo "chargehand: timed out waiting for the API lock" >&2; exit 75; fi
             [ "$rc" -eq 0 ] || die "server_password: the command failed" ;;
         wrapper) die "server_password: the wrapper form has no value to read (the wrapper substitutes it into a command)" ;;

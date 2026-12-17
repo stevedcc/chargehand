@@ -24,7 +24,7 @@ test_a_commit_only_the_mirror_has_is_verified() {
     assert_contains "that commit" "$out" "owner side"
 }
 
-MARK='=== chargehand: full output ==='
+MARK='=== chargehand: full output [0-9a-f]* ==='
 test_the_full_output_follows_the_filtered_one() {
     clone_with_work
     out="$(BUILD='echo building' run_verify 'echo "noise line"; echo "Passed! 3"' 'echo "e2e noise"; echo "Passed! e2e"')"; assert_eq "passes" "$?" "0"
@@ -40,5 +40,25 @@ test_the_full_output_follows_a_failure_and_a_timeout() {
     assert_contains "kept" "$(sed -n "/^$MARK\$/,\$p" <<<"$out")" "detail"
     rm -rf "$TEST_TMP/out"; out="$(MIN=0.02 run_verify 'echo before; sleep 30')"
     assert_contains "what a hung suite printed is kept" "$(sed -n "/^$MARK\$/,\$p" <<<"$out")" "before"
+}
+
+test_the_marker_carries_a_key_announced_first() {
+    clone_with_work
+    out="$(run_verify 'echo "Passed! 1"')"
+    key="$(sed -n '1s/^chargehand: log key \([0-9a-f]\{16,\}\)$/\1/p' <<<"$out")"
+    if [ -n "$key" ]; then ok "announced on the first line"; else fail "announced on the first line: $(head -1 <<<"$out")"; fi
+    assert_contains "in the marker" "$out" "=== chargehand: full output $key ==="
+}
+# The suites are the agent's code: they get neither the unfiltered stream nor the list of suites.
+test_a_suite_cannot_write_past_the_filter_or_eat_the_suite_list() {
+    clone_with_work
+    out="$(run_verify $'{ echo sneaked >&7; } 2>/dev/null; cat <&3 2>/dev/null; echo "Passed! one"\necho "Passed! two"')"
+    shown="$(sed "/^$MARK\$/,\$d" <<<"$out")"
+    assert_not_contains "nothing past the filter" "$shown" "sneaked"
+    assert_contains "the second suite ran" "$shown" "Passed! two"
+}
+test_a_suite_that_removes_the_kept_output_changes_no_verdict() {
+    clone_with_work
+    out="$(run_verify 'rm -f /tmp/verify-full.*; echo "Passed! 1"')"; assert_eq "still a pass" "$?" "0"
 }
 run_tests

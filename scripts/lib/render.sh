@@ -108,10 +108,11 @@ render_env() {
 # setup not run again). Quiet when nothing is installed, or the project file cannot be rendered.
 env_drift() {
     local env="${CHARGEHAND_ETC:-/etc/chargehand}/$1.env" now keys
-    [ -r "$env" ] || return 0
+    [ -e "$env" ] || return 0
+    [ -r "$env" ] || { echo "warning: $1: cannot read the installed settings $env, so they are not checked"; return 0; }
     now="$( (render_env "$(project_file "$1")" "$1") 2>/dev/null)" || return 0
     # The keys of the lines only one side has.
-    keys="$(diff <(printf '%s\n' "$now") "$env" | sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')" || true
+    keys="$(diff <(printf '%s\n' "$now" | sort) <(sort "$env") | sed -n 's/^[<>] \([A-Z0-9_]\{1,\}\)=.*/\1/p' | sort -u | tr '\n' ' ')" || true
     [ -z "$keys" ] || echo "warning: $1: the installed settings differ from projects/$1.json (${keys% }): run setup-agent-user.sh --project $1 again"
 }
 

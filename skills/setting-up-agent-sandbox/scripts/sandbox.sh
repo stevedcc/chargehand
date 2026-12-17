@@ -330,13 +330,22 @@ set -euo pipefail
 # suspend) must end the verify, not wait for the orchestrator's own limit. A timeout is a failure.
 exec 7>&1   # the script's own output: what goes here is not filtered with a suite's
 # Everything the suites print, unfiltered, follows the run's own output after a marker line
-# (agent-sync.sh keeps it in a log and does not show it).
+# (agent-sync.sh keeps it in a log and does not show it). The marker carries a key announced before
+# any project code runs, so that code cannot print the marker itself. All of this output is still
+# the project's own: only the exit status is a verdict.
+key="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "chargehand: log key $key"
 full="$(mktemp /tmp/verify-full.XXXXXX)"
-dump_full() { echo "=== chargehand: full output ==="; cat "$full"; rm -f "$full"; }
+dump_full() {
+    echo "=== chargehand: full output $key ==="
+    cat "$full" 2>/dev/null || echo "chargehand: the full output is gone"
+    rm -f "$full"
+}
 trap dump_full EXIT
 run_limited() {   # run_limited "<command>"
     local rc=0
-    timeout -k 30 "${VERIFY_TIMEOUT_MIN}m" bash -c "$1" || rc=$?
+    # 3 is the list of suites and 7 the unfiltered stream: the project's code gets neither.
+    timeout -k 30 "${VERIFY_TIMEOUT_MIN}m" bash -c "$1" 3<&- 7>&- || rc=$?
     if [ "$rc" -eq 124 ]; then echo "TIMED OUT after ${VERIFY_TIMEOUT_MIN} min: $1" >&7; fi
     return "$rc"
 }
@@ -366,7 +375,7 @@ done 3<<<"$VERIFY_TESTS"
 if [ -n "$E2E_COMMAND" ]; then
     # Instances a killed earlier verify left on this range would fail this run on ports in use.
     stop_e2e
-    trap 'stop_e2e; dump_full' EXIT
+    trap 'stop_e2e || true; dump_full' EXIT
     cmd="${E2E_COMMAND//\{N\}/$E2E_INSTANCES}"; cmd="${cmd//\{K\}/$E2E_VERIFY_FIRST}"
     run_limited "$cmd" 2>&1 | tee -a "$full" | grep -E -A1 "$TEST_FILTER" || status=1
     [ "${PIPESTATUS[0]}" -eq 0 ] || status=1

@@ -26,4 +26,13 @@ test_says_when_the_reply_is_unfinished_or_empty() {
     out="$(read_review nope 2>&1)"; assert_eq "no such brief: exit 2" "$?" "2"
     out="$(read_review 2>&1)"; assert_eq "no tag: exit 2" "$?" "2"
 }
+
+test_a_turn_that_did_not_succeed_is_not_a_report() {
+    session '[{"type":"idle","outcome":"failed","time":{"created":50}},{"type":"assistant","time":{"created":30},"content":[{"type":"text","text":"half"}]},{"type":"user","time":{"created":20}}]'
+    out="$(read_review 07a-review 2>"$TEST_TMP/err")"; assert_eq "exit 4" "$?" "4"
+    assert_eq "what there is" "$out" "half"; assert_contains "names the outcome" "$(cat "$TEST_TMP/err")" "failed"
+}
+test_project_without_a_name_is_usage() {
+    out="$(bash "$SCRIPT" 07a --project 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_not_contains "no shell error" "$out" "unbound"
+}
 run_tests

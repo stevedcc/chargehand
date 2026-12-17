@@ -71,7 +71,7 @@ test_value_command_waits_for_the_api_lock() {
     with_form "{\"command\": [\"sh\", \"-c\", \"echo ran >> $TEST_TMP/ran; printf pw\"]}"
     mkdir -p "$HARNESS_STATE_DIR"
     flock "$HARNESS_STATE_DIR/api.lock" sleep 3 & local holder=$!
-    sleep 0.3
+    for _ in $(seq 100); do flock -n "$HARNESS_STATE_DIR/api.lock" true || break; sleep 0.05; done   # until it is held
     out="$( (HARNESS_API_LOCK_WAIT=1 server_password_value) 2>&1)"; assert_eq "gives up: exit 75" "$?" "75"
     assert_contains "says why" "$out" "timed out waiting for the API lock"
     out="$( (HARNESS_API_LOCK_WAIT=1 oc_api GET /x) 2>&1)"; assert_eq "oc_api says the same" "$?" "75"
@@ -83,5 +83,10 @@ test_value_command_leaves_no_lock_to_what_it_starts() {
     with_form "{\"command\": [\"sh\", \"-c\", \"sleep 5 >/dev/null 2>&1 & printf pw\"]}"
     server_password_value >/dev/null
     out="$( (HARNESS_API_LOCK_WAIT=1 server_password_value) 2>&1)"; assert_eq "a daemon it started holds no lock" "$out" "pw"
+}
+
+test_a_command_that_exits_75_is_a_failure_not_a_busy_lock() {
+    with_form '{"command": ["sh", "-c", "exit 75"]}'
+    out="$( (server_password_value) 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says so" "$out" "the command failed"
 }
 run_tests
