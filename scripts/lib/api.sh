@@ -17,7 +17,7 @@ oc_api() {
     [[ "$user" != *[$'\n\r']* ]] || die "config.json: server_user contains a line break"
     local args=(-sS -f --max-time 30 -X "$method" -H 'Content-Type: application/json')
     if [ -n "$body" ]; then
-        [ -r "$body" ] && [ ! -d "$body" ] || { echo "chargehand: oc_api: no readable file \"${body:0:80}\": the body is a file path, not JSON text" >&2; return 2; }
+        [ -f "$body" ] && [ -r "$body" ] || { echo "chargehand: oc_api: no readable file \"${body:0:80}\": the body is a file path, not JSON text" >&2; return 2; }
         args+=(--data-binary "@$body")
     fi
     kind="$(server_password_form)" || exit 2
@@ -181,11 +181,11 @@ oc_reply_text() {
 
 # oc_has_tool_calls_as_text: whether the text on stdin holds a tool call written as text (a model
 # that wrote its calls instead of making them, seen with MiMo): a "<tool_call>" tag followed, after
-# white space, by "{" or "</tool_call>". A report that merely quotes the tag in prose does not count.
+# white space, by "{", "</tool_call>" or the end of the text (cut off there). A report that merely quotes the tag in prose does not count.
 oc_has_tool_calls_as_text() {
     # The pattern sits in a variable: unquoted there, "<" and ">" are plain characters (a "\<" in
     # the [[ ]] itself reads like GNU's word anchor, though bash quotes it to a literal).
-    local text re='<tool_call>[[:space:]]*([{]|</tool_call>)'; text="$(cat)"
+    local text re='<tool_call>[[:space:]]*([{]|</tool_call>|$)'; text="$(cat)"
     [[ "$text" =~ $re ]]
 }
 

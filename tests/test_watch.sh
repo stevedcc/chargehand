@@ -402,4 +402,13 @@ test_a_failed_turn_is_reported_though_a_subagent_works() {
     fixture GET /api/session/s1/message "{\"data\": [{\"type\": \"idle\", \"outcome\": \"failed\", \"time\": {\"created\": $n}}, {\"type\": \"user\", \"time\": {\"created\": 1}}]}"
     out="$(watch 07a)"; assert_eq "exit 9 at once" "$?" "9"
 }
+
+test_a_verdict_counts_only_near_the_end_of_the_reply() {
+    healthy; expects
+    for v in $'End your report with "Ready to merge: yes or no".\nI found two things.' $'Ready to merge: no\nWait, I should check the diff first.\nLooking at it.\nStill reading.\nTwo files to go.\nThe report was cut' \
+             $'Ready to merge:\nNo further output was produced, the file\nwas too long'; do
+        text_reply "$v"; watch 07a >/dev/null; assert_eq "no verdict: ${v:0:40}" "$?" "11"
+    done
+    text_reply $'Findings: none.\n\nReady to merge: yes\n\nThe minors can follow.'; watch 07a >/dev/null; assert_eq "a line after the verdict" "$?" "0"
+}
 run_tests

@@ -175,10 +175,10 @@ if [ -n "$refetch" ]; then
     case "$rc" in 22|7|2|75) rm -f "$dir/refetch.sending" ;; esac
     jq -e '.data.id' <<<"$resp" >/dev/null 2>&1 \
         || die "sending the fetch request to review session $sid failed"
-    rm -f "$dir/refetch.sending"
     record_verdict
     [ -z "$rereview" ] || printf '%s\n' "$ref" > "$dir/reviewed-ref.txt"
     printf '%s\n' "$ref" > "$dir/review-ref.txt"
+    rm -f "$dir/refetch.sending"   # last: a crash before here must not let it be sent twice
     verify_hint
     echo "refetch $sid"
     exit 0

@@ -58,9 +58,15 @@ sa="$(<"$da/sid")"; sb="$(<"$db/sid")"
 [ "$sa" != "$sb" ] || die "--a and --b name the same session ($sa)"
 declare -A dir=([A]="$da" [B]="$db") sid=([A]="$sa" [B]="$sb") name=([A]="$(basename "$da")" [B]="$(basename "$db")")
 
+# same_tip A B: whether two tips (review/<tag>-<sha7>, a sha of any length) name one commit.
+same_tip() {
+    local a="${1##*-}" b="${2##*-}"
+    [ "$a" = "$b" ] && return 0
+    [[ "$a" =~ ^[0-9a-f]{7,40}$ && "$b" =~ ^[0-9a-f]{7,40}$ ]] && { [[ "$a" == "$b"* ]] || [[ "$b" == "$a"* ]]; }
+}
 if [ -z "$tip" ]; then
     ra="$(cat "$da/review-ref.txt" 2>/dev/null || true)"; rb="$(cat "$db/review-ref.txt" 2>/dev/null || true)"
-    [ -z "$ra" ] || [ -z "$rb" ] || [ "${ra##*-}" = "${rb##*-}" ] \
+    [ -z "$ra" ] || [ -z "$rb" ] || same_tip "$ra" "$rb" \
         || die "the reviewers reviewed different tips ($ra, $rb): cross-examine only reviews of one tip"
     tip="${ra:-$rb}"; [ -n "$tip" ] || tip="the tip you reviewed"
 fi
@@ -147,7 +153,7 @@ for x in A B; do
     d="${dir[$x]}"; old="$(cat "$d/cross.tip" 2>/dev/null || true)"
     # Compared by the sha suffix, as the tips of the two reviews are (review/<tag>-<sha7> and a bare
     # sha are the same tip); only that suffix is sanitised into the folder name.
-    if [ -n "$old" ] && [ "${old##*-}" != "${tip##*-}" ]; then
+    if [ -n "$old" ] && ! same_tip "$old" "$tip"; then
         sfx="${old##*-}"; sfx="${sfx//[^A-Za-z0-9._-]/_}"; r="$d/round-$sfx"; mkdir -p "$r"
         for f in report.md cross.txt cross-request.json cross.sent cross.sending cross.md cross.refused.md cross2.refused.md cross2.txt cross2-request.json cross2.sent cross2.sending cross2.md cross.tip; do
             if [ -e "$d/$f" ]; then mv "$d/$f" "$r/$f"; fi
@@ -182,7 +188,8 @@ send)
     done
     for x in A B; do
         o=B; [ "$x" = A ] || o=A
-        if [ -n "${done_[$x]:-}" ]; then echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross.sent")"
+        if [ -n "${done_[$x]:-}" ]; then rm -f "${dir[$x]}/verdict"   # recorded by hand (a lost answer): as after send()
+            echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross.sent")"
         else send "$x" cross "$here/../cross-review.md" "${report[$o]}"; fi
     done
     watch_hint ;;
@@ -204,7 +211,8 @@ second)
     if [ -z "$disputes" ]; then echo "no remaining disagreements in either cross.md: nothing to follow up"; exit 0; fi
     for x in A B; do
         o=B; [ "$x" = A ] || o=A
-        if [ -n "${done_[$x]:-}" ]; then echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross2.sent")"
+        if [ -n "${done_[$x]:-}" ]; then rm -f "${dir[$x]}/verdict"   # recorded by hand (a lost answer): as after send()
+            echo "already sent ${name[$x]} ${sid[$x]} $(<"${dir[$x]}/cross2.sent")"
         else send "$x" cross2 "$here/../cross-second.md" "$(<"${dir[$o]}/cross.md")"; fi
     done
     watch_hint ;;
@@ -227,7 +235,7 @@ collect)
         for x in A B; do
             msgs="$(messages "$x")" || exit 2
             jq -e --arg id "$id" 'any(.data[]?; .type == "user" and .id == $id)' <<<"$msgs" >/dev/null || continue
-            jq -e --arg id "$id" --arg sent "$(<"${dir[$x]}/$stage.sent")" 'def at($i): first(.data[]? | select(.id == $i) | .time.created) // 0;
+            jq -e --arg id "$id" --arg sent "$(<"${dir[$x]}/$stage.sent")" 'def at($i): (first(.data[]? | select(.id == $i) | .time.created) // 0) | tonumber? // 0;
                 at($id) >= at($sent)' <<<"$msgs" >/dev/null \
                 || die "${name[$x]}: the prompt $id is older than the one this exchange sent ($stage.sent)"
             anchor[$x]="$id" found=1

@@ -95,7 +95,7 @@ check_claude() {
     [ -n "$sum" ] || sum='{"nres":0,"res":null,"at":0,"last":""}'
     nres="$(jq -r .nres <<<"$sum")"; last="$(jq -r .last <<<"$sum")"; from=$(( $(jq -r .at <<<"$sum") + 1 ))
     res="$(jq -c '.res // empty' <<<"$sum")"
-    nsent="$(wc -l < "$d/sent.jsonl" 2>/dev/null || echo 0)"; [ "$nsent" -ge 1 ] || nsent=1
+    nsent=0; [ ! -f "$d/sent.jsonl" ] || nsent="$(wc -l < "$d/sent.jsonl")"; [ "$nsent" -ge 1 ] || nsent=1
     idle=0; [ "$last" = result ] && [ "$nres" -ge "$nsent" ] && idle=1
     # A turn that ended with a success result recovered from whatever went wrong on the way (a
     # rejected rate-limit event it waited out, a retry that then worked): its errors do not count.
@@ -156,6 +156,20 @@ check_claude() {
     if [ "$age" -ge "$stall" ]; then say "$tag STALLED: no new stream line for $(( age / 60 )) min"; exit 7; fi
 }
 
+# has_verdict LABEL: whether the reply on stdin ends with "LABEL: yes" or "LABEL: no": on one of its
+# last 5 non-empty lines, or as the label alone on one and the bare answer on the next. "yes or no"
+# and "yes/no" are the instruction quoted, not an answer.
+has_verdict() {
+    local want="$1" lines
+    lines="$(grep -v '^[[:space:]]*$' | tail -n 5)"
+    grep -viE "(yes|no)[*_ ]*(or|/)[*_ ]*(yes|no)" <<<"$lines" \
+        | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)([^[:alnum:]/]|$)" >/dev/null && return 0
+    awk -v w="${want,,}" '
+        { l = tolower($0) }
+        label && l ~ /^[^[:alnum:]]*(yes|no)[^[:alnum:]]*$/ { found = 1 }
+        { i = index(l, w); label = i && substr(l, i + length(w)) !~ /[[:alnum:]]/ }
+        END { exit !found }' <<<"$lines"
+}
 # busy_count ID...: how many of those sessions have a turn under way, by the session list ($all).
 busy_count() {
     jq -r --args '[.data[]? | select(.id as $i | $ARGS.positional | index($i))
@@ -273,7 +287,7 @@ while :; do
                             fi
                             [ "$(just_finished "$r" "${tree[@]:1}")" -eq 0 ] || continue
                             want="$(cat "${dirs[$tag]}/verdict" 2>/dev/null || true)"
-                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | tr '\n' ' ' | grep -iE "$want[^[:alnum:]]{0,8}(yes|no)([^[:alnum:]/]|$)" >/dev/null; then
+                            if [ -n "$want" ] && ! oc_reply_text <<<"$msgs" | has_verdict "$want"; then
                                 say "$tag NO VERDICT (idle, outcome=$idle): the reply has no \"$want: yes/no\" line; ask the session for the rest of its report"; exit 11
                             fi
                             say "$tag IDLE: outcome=$idle"; exit 0 ;;
