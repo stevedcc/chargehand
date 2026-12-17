@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,6 +23,8 @@ jobs:
           # Ubuntu stops unprivileged user namespaces, which bubblewrap needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           systemctl --user start podman.socket
+      - name: Versions
+        run: podman --version; bwrap --version; jq --version
       - name: Run the tests
         # Strict: a layer that cannot run here fails the build instead of being skipped.
         env:
