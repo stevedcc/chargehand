@@ -76,7 +76,12 @@ test_no_installed_settings_no_warning() {
 }
 
 test_installed_settings_that_cannot_be_read_are_said() {
-    drift_project; installed_env; chmod 000 "$CHARGEHAND_ETC/demo.env"
+    drift_project; installed_env; [ "$(id -u)" != 0 ] || return 0; chmod 000 "$CHARGEHAND_ETC/demo.env"
     out="$(HARNESS_TODAY=2026-10-10 bash "$SCRIPT" --project demo)"; assert_contains "says so" "$out" "cannot read the installed settings"
+}
+
+test_installed_settings_in_another_order_are_no_drift() {
+    drift_project; installed_env; sort -r "$CHARGEHAND_ETC/demo.env" > "$TEST_TMP/e"; cp "$TEST_TMP/e" "$CHARGEHAND_ETC/demo.env"
+    out="$(HARNESS_TODAY=2026-10-10 bash "$SCRIPT" --project demo)"; assert_not_contains "quiet" "$out" "installed settings"
 }
 run_tests

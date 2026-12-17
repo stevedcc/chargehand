@@ -343,7 +343,7 @@ test_verify_takes_the_projects_failing_test_pattern_and_prunes_logs() {
 test_a_passing_verify_keeps_its_log_quietly() {
     repos; fake_verify 0
     out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 0" "$?" "0"
-    assert_not_contains "no failing list" "$out" "Failing tests:"
+    assert_not_contains "no failing list" "$out" "Failing tests"
     assert_contains "says where" "$out" "$(logs)"
 }
 
@@ -354,5 +354,11 @@ test_a_long_failing_list_keeps_the_last_and_says_how_many_more() {
     assert_contains "says how many" "$out" "(10 earlier ones are in the log)"
     assert_contains "the last is listed" "$out" "  not ok 60 - t"
     assert_not_contains "the first is not" "$(sed -n '/^Failing tests/,$p' <<<"$out")" "not ok 1 - t"
+}
+
+test_a_launcher_that_sends_no_full_output_is_said() {
+    repos; fake_sudo 0
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_contains "says so" "$out" "re-run setup-agent-user.sh"
+    fake_verify 0; out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_not_contains "quiet with a current one" "$out" "re-run setup"
 }
 run_tests

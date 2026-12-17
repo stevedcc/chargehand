@@ -335,7 +335,7 @@ exec 7>&1   # the script's own output: what goes here is not filtered with a sui
 # the project's own: only the exit status is a verdict.
 key="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "chargehand: log key $key"
-full="$(mktemp /tmp/verify-full.XXXXXX)"
+full="$(mktemp -t verify-full.XXXXXX)"
 dump_full() {
     echo "=== chargehand: full output $key ==="
     cat "$full" 2>/dev/null || echo "chargehand: the full output is gone"
@@ -375,7 +375,7 @@ done 3<<<"$VERIFY_TESTS"
 if [ -n "$E2E_COMMAND" ]; then
     # Instances a killed earlier verify left on this range would fail this run on ports in use.
     stop_e2e
-    trap 'stop_e2e || true; dump_full' EXIT
+    trap 'stop_e2e || echo "chargehand: could not stop the E2E instances" >&7; dump_full' EXIT
     cmd="${E2E_COMMAND//\{N\}/$E2E_INSTANCES}"; cmd="${cmd//\{K\}/$E2E_VERIFY_FIRST}"
     run_limited "$cmd" 2>&1 | tee -a "$full" | grep -E -A1 "$TEST_FILTER" || status=1
     [ "${PIPESTATUS[0]}" -eq 0 ] || status=1

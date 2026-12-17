@@ -3,7 +3,8 @@
 # by tool calls stays whole), with terminal control characters stripped (it is agent-authored text).
 # Usage: read-review.sh --project <name> <tag>   (the review's folder name, e.g. 07a-review-glm)
 # Exit 0 printed; 1 no reply yet, or the messages could not be read; 2 usage, or no session for the
-# tag; 3 printed, but the session is still working on it; 4 printed, but the turn did not succeed.
+# tag; 3 printed, but the session is still working on it; 4 printed, but the turn did not succeed;
+# 5 printed, but the reply is longer than the messages fetched, so its beginning is missing.
 set -euo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
@@ -21,7 +22,7 @@ done
 [ -n "$project" ] && [ -n "$tag" ] || die "--project and a brief tag are required"
 dir="$(brief_dir "$project" "$tag")"
 [ -s "$dir/sid" ] || die "no session for brief $tag ($dir/sid)"
-msgs="$(oc_api GET "/api/session/$(<"$dir/sid")/message?limit=200")" \
+msgs="$(oc_api GET "/api/session/$(<"$dir/sid")/message?limit=1000")" \
     || { echo "chargehand: could not read the messages of $tag" >&2; exit 1; }
 text="$(oc_reply_text <<<"$msgs")"
 [ -n "${text//[[:space:]]/}" ] || { echo "chargehand: $tag has no reply yet" >&2; exit 1; }
@@ -35,3 +36,6 @@ case "$outcome" in
     "") echo "chargehand: $tag is still working: that is the reply so far" >&2; exit 3 ;;
     *) echo "chargehand: $tag's turn ended \"$outcome\": not a finished report" | agent_text >&2; exit 4 ;;
 esac
+if ! jq -e '.data | any(.type == "user")' <<<"$msgs" >/dev/null; then
+    echo "chargehand: $tag's reply is longer than the messages fetched: its beginning is not shown" >&2; exit 5
+fi

@@ -129,6 +129,10 @@ verify)
         [ "$told" = 1 ] || { echo "chargehand: another verify of $project is running; waiting $(date +%H:%M)" >&2; told=1; }
         sleep "$poll"
     done
+    # A sandbox launcher older than these scripts sends only what its filter keeps.
+    if [ -z "$lane" ] && [ -s "$log" ] && ! grep -aqE '^chargehand: log key [0-9a-f]+$' "$log"; then
+        echo "chargehand: the log holds only the filtered output: re-run setup-agent-user.sh to update the launcher"
+    fi
     # Named from the whole log, so an output filter can never hide them. A project whose tests
     # print another form sets "failed_test_pattern" (an ERE matching the line).
     if [ "$rc" = 10 ]; then

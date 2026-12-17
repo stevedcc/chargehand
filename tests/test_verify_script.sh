@@ -59,6 +59,6 @@ test_a_suite_cannot_write_past_the_filter_or_eat_the_suite_list() {
 }
 test_a_suite_that_removes_the_kept_output_changes_no_verdict() {
     clone_with_work
-    out="$(run_verify 'rm -f /tmp/verify-full.*; echo "Passed! 1"')"; assert_eq "still a pass" "$?" "0"
+    out="$(TMPDIR="$TEST_TMP" run_verify 'rm -f "$TMPDIR"/verify-full.*; echo "Passed! 1"')"; assert_eq "still a pass" "$?" "0"; assert_contains "and it was removed" "$out" "the full output is gone"
 }
 run_tests

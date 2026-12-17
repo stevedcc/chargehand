@@ -35,4 +35,10 @@ test_a_turn_that_did_not_succeed_is_not_a_report() {
 test_project_without_a_name_is_usage() {
     out="$(bash "$SCRIPT" 07a --project 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_not_contains "no shell error" "$out" "unbound"
 }
+
+test_a_reply_longer_than_what_was_fetched_is_said() {
+    session '[{"type":"idle","outcome":"succeeded","time":{"created":50}},{"type":"assistant","time":{"created":30},"content":[{"type":"text","text":"the end"}]}]'
+    out="$(read_review 07a-review 2>"$TEST_TMP/err")"; assert_eq "exit 5" "$?" "5"
+    assert_eq "what there is" "$out" "the end"; assert_contains "says so" "$(cat "$TEST_TMP/err")" "its beginning is not shown"
+}
 run_tests
