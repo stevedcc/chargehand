@@ -14,7 +14,7 @@ failure this skill exists to prevent.
 | File | Holds |
 |---|---|
 | `config.json` | `server_url`, `server_user`, `server_password` (how to get it), `agent_user`, `launcher`, `forbidden_tools`, `superpowers` (default true: setup adds the Superpowers plugin for the agent), `records_dir` (where retros go; default `~/.local/state/chargehand/{project}/records`), `claude_code` (only to enable the sandbox-Claude implementer: `{}` or its paths, see `setting-up-agent-sandbox`) |
-| `models.json` | `subscriptions` (provider → `pricing`, optional `ends`, `max_busy_sessions`, `"pay_per_use": true` for a provider billed per token), `roles` (implementer, task_review, final_review, low_level → ordered model lists; the implementer may be `claude-sandbox/<model>`, Claude Code in the sandbox, never a reviewer) |
+| `models.json` | `subscriptions` (provider → `pricing`, optional `ends`, `max_busy_sessions`, `"pay_per_use": true` for a provider billed per token), `roles` (implementer, task_review, final_review, low_level, and optionally brief_review (else final_review's) → ordered model lists; the implementer may be `claude-sandbox/<model>`, Claude Code in the sandbox, never a reviewer) |
 | `projects/<name>.json` | paths, branch, E2E and verify commands, toolchain, self-test extras, optional `roles` override, optional `exchange` (the sandbox-Claude launch files' folder; default beside the mirror) |
 
 Every key is shown in `examples/` at the plugin root. Roles never go in `config.json`.

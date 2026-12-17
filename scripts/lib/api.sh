@@ -1,7 +1,8 @@
 # OpenCode server calls. Source after harness.sh.
 #
 # oc_api METHOD PATH [BODY_FILE]: prints the response body; returns curl's status (22 for a
-# non-2xx answer, 7 when the server is down). The password comes from config.json's
+# non-2xx answer, 7 when the server is down). BODY_FILE is the path of a file holding the body,
+# never the JSON text itself (status 2): write it with jq -n --rawfile ... > file. The password comes from config.json's
 # "server_password" in one of four forms (env, file, command, wrapper). In the first three it
 # reaches curl on stdin as a config line, never on a command line (server_url goes in with --url,
 # so a value starting with "-" is never read as an option); "wrapper" hands the call to a
@@ -15,7 +16,10 @@ oc_api() {
     # The user goes into curl's config line too (below), escaped like the password.
     [[ "$user" != *[$'\n\r']* ]] || die "config.json: server_user contains a line break"
     local args=(-sS -f --max-time 30 -X "$method" -H 'Content-Type: application/json')
-    [ -n "$body" ] && args+=(--data-binary "@$body")
+    if [ -n "$body" ]; then
+        [ -r "$body" ] && [ ! -d "$body" ] || { echo "chargehand: oc_api: no readable file \"${body:0:80}\": the body is a file path, not JSON text" >&2; return 2; }
+        args+=(--data-binary "@$body")
+    fi
     kind="$(server_password_form)" || exit 2
     if [ "$kind" = wrapper ]; then
         local wrap tok; mapfile -t wrap < <(_server_password_json | jq -r '.wrapper[]'); tok="$(_server_password_json | jq -r .token)"

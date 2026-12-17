@@ -341,4 +341,28 @@ test_claude_brief_needs_its_run_files() {
     mkdir -p "$HARNESS_STATE_DIR/demo/briefs/09c"; echo claude-sandbox > "$HARNESS_STATE_DIR/demo/briefs/09c/engine"
     out="$(watch 09c 2>&1)"; assert_eq "exit 2" "$?" "2"; assert_contains "says which" "$out" "no sandbox-Claude run for brief 09c"
 }
+# A review session that stops mid-report (chargehand#38): idle "succeeded" with no verdict line.
+expects() { echo "Ready to merge" > "$HARNESS_STATE_DIR/demo/briefs/07a/verdict"; }
+test_a_review_without_its_verdict_line_is_exit_11() {
+    healthy; expects; text_reply 'I2: the lock is never'
+    out="$(watch 07a)"; assert_eq "exit 11" "$?" "11"
+    assert_contains "says why" "$out" "07a NO VERDICT"
+    assert_not_contains "not reported as idle" "$out" "07a IDLE"
+}
+test_a_review_with_its_verdict_line_is_exit_0() {
+    healthy; expects
+    for v in 'Ready to merge: yes' '**Ready to merge:** No, see I1.' '- Ready to merge? **yes**'; do
+        text_reply "Findings: none. $v"
+        watch 07a >/dev/null; assert_eq "verdict: $v" "$?" "0"
+    done
+}
+test_a_verdict_must_be_a_whole_yes_or_no() {
+    healthy; expects
+    for v in 'ending with "Ready to merge: yes/no".' 'Ready to merge: not yet, one more check' 'Ready to merge: yesterday'; do
+        text_reply "$v"; watch 07a >/dev/null; assert_eq "no verdict: $v" "$?" "11"
+    done
+    text_reply $'Ready to merge:\nyes'; watch 07a >/dev/null; assert_eq "split over two lines" "$?" "0"
+    echo "Ready to implement" > "$HARNESS_STATE_DIR/demo/briefs/07a/verdict"
+    text_reply 'Ready to implement: no'; watch 07a >/dev/null; assert_eq "brief verdict" "$?" "0"
+}
 run_tests

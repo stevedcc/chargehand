@@ -38,6 +38,14 @@ exists in the agent clone and that the fallback's subscription is live (`models.
 session never got its launch message, the launcher keeps it as `sid.failed-<n>` and writes no
 `sid`: just launch again.
 
+## Reviewing a brief
+Before launch, with the brief committed on `brief/<tag>` (it is pushed to the agents' mirror only):
+`bash scripts/start-review.sh --project <p> --tag <tag> --role brief_review --brief <path>
+[--extra "<what to judge>"]`. State goes to `<tag>-brief-review`; watch that tag. A second reviewer:
+`--arm <name> --model <provider/model>`, then `cross-review.sh` as for code. After revising the
+brief, commit it on `brief/<tag>` and run the same command with `--refetch` and `--extra` to have the
+revision re-reviewed. The model is models.json's `brief_review` role, else `final_review`'s.
+
 ## Claude Code in the sandbox (sandbox-Claude engine)
 For a project whose `roles.implementer` names `claude-sandbox/<model>` (e.g.
 `"implementer": ["claude-sandbox/opus"]`; reviewer roles stay OpenCode models, and `models.sh`
@@ -80,7 +88,7 @@ as the implementer". `start-brief.sh` refuses such an implementer.
   `git -C <owner repo> branch -f sandbox-claude/<tag> agent/brief/<tag>`, then
   `start-review.sh --project <p> --tag <tag> --branch sandbox-claude/<tag> --base <brief commit> --role ...`.
   Verify and accept the `review/<tag>-<sha7>` ref it prints, as for any branch reviewed this way.
-  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch`.
+  After the implementer's fixes (a resume, below): fetch, move the branch again, `start-review.sh --refetch --extra "<what to check>"`.
 - **Resume** (after the run ended: an error, a quota stop, `--stop`; findings to a live run go by
   `claude-send.sh`): `bash
   scripts/start-sandbox-claude-brief.sh --project <p> --tag <tag> --brief <path> --resume --extra
@@ -115,14 +123,23 @@ review session fetches the tip into the agent clone as `review/<tag>-<sha7>`; th
 take `agent/review/<tag>-<sha7>`, `accept` takes `review/<tag>-<sha7>`. (An OpenCode implementer's
 branch is `agent/brief/<tag>` / `accept brief/<tag>`.) After the implementer fixes findings, never
 start a second review for the new tip: run `bash scripts/start-review.sh --refetch --project <p>
---tag <tag> --branch brief/<tag>`, which pushes it and has the existing review session only fetch
-it, and use the new ref it prints (the old one is stale).
+--tag <tag> --branch brief/<tag> --extra "<what to check>"` (or `--prompt <file>`), which pushes it,
+sends the existing review session the re-review (the delta `<old>..<new>` since the tip it last
+reviewed, and the implementer's report), and prints the new ref; use that one (the old one is stale).
+Without `--extra` or `--prompt` it only has the session fetch the new tip, for verify.
 
 **Busy limits:** a subscription with `"max_busy_sessions"` in models.json (Z.ai: 1, its 5-hour
 window can't take two heavy sessions) is skipped while that many of its sessions are busy;
 start-brief.sh and start-review.sh take the role's next model and say so.
 
+**The implementer's report** goes into the shipped review prompt by itself: every turn's, from the
+brief `<tag>`'s stream (sandbox-Claude) or sessions (OpenCode), so give the review the brief's tag.
+For a Claude subagent, save its report to a file and pass `--report <file>`. A `--prompt` file gets
+it only where it says `{REPORT}`. The script warns when there is none.
+
 ## Two reviewers: cross-examine after the first round
+The second reviewer is `start-review.sh ... --arm <name>`; each arm works in its own worktree of the
+one review ref, so their temporary edits cannot disturb each other.
 When two reviewers from different model families review the same tip, run this once both have
 sent their first report, not before (each must review on its own first):
 `bash scripts/cross-review.sh --project <p> --a <tag>-review --b <tag>-review-<arm>` sends each
@@ -130,13 +147,14 @@ review session the other's report (template `cross-review.md`) in its existing, 
 Watch both tags; when both are idle, `cross-review.sh ... --collect` saves each reply as
 `cross.md` and prints each reviewer's withdrawn findings and remaining disagreements. Only if
 disputes remain, `--second` once (each answers only the disputes about its own findings, keep or
-withdraw with evidence), then `--collect` again; there is no third exchange. It refuses a report
+withdraw with evidence), then `--collect` again; there is no third exchange. A cross reply cut off as a text tool call is kept as
+`cross.refused.md`: prompt that session to continue, then `--collect --prompt <id of that message>`. It refuses a report
 that is empty or holds a tool call written as text (a `<tool_call>` tag followed by `{` or `</tool_call>`; a report that only quotes the tag is fine). A rerun also finishes a partial send of `--second`; `--collect` refuses while the follow-up has reached only one reviewer. A rerun after the review moved to a new tip starts a new exchange (the old one moves to `round-<sha7>/`). If a send was cut off after the server may have taken it, the rerun stops and says how to check (`<stage>.sending`). Fold the result into one list for the implementer:
 - Fix every finding both agree on, and every finding one raised that the other did not dispute.
 - A finding is dropped only when its own author withdraws it.
 - Severity disputes of one step (Critical/Important, Important/Minor) are ignored.
 - Design disagreements go to the owner, not to another round.
-- In the next round both reviewers check all the fixes: `start-review.sh --refetch` for each only fetches the new tip into the agent clone, so then prompt each session to re-review it (the diff since its last tip and the findings it raised).
+- In the next round both reviewers check all the fixes: `start-review.sh --refetch ... --extra "<the merged list>"` for each arm sends the re-review of the delta since its last tip.
 - A reviewer's report is all its text since its last prompt (tool calls in between are fine). A report split over a "continue" prompt is not: ask the reviewer for the whole report in one message before cross-examining.
 
 ## Watch
@@ -168,9 +186,11 @@ depend on the order the server lists them in.
 | 8 server down | tell the owner; nothing else works until it is back. If the report says `API LOCK STUCK`, the server is fine: another script (a second watcher, a `brief-cost.sh`, a hung wrapper) holds `<state dir>/api.lock`; find and end it, then restart. |
 | 9 brief session error | The brief's own session failed (provider error such as 402, quota or authentication), went idle with an outcome that is not a success, or went idle after a final message that holds tool calls written as text (`<tool_call>`, seen with MiMo: it never ran them; the report says "final message holds tool calls written as text"; prompt the session to continue with real tool calls; if the same session does it again, resume the brief on the fallback model). **Never verify it.** Show the owner the provider and the message from the report. On 402 or a quota error tell the owner at once: the session's model is pinned and the provider refuses it, so prompting the same session fails again; resume on the fallback model from the launch message (see Resume a dead brief); a pay-per-use fallback needs the owner's yes and `--allow-paid`. Other errors: read the last messages, then prompt the session to continue (if it errors again, resume). |
 | 10 watcher blind | The watcher could not read the brief's messages for 3 polls (the report says why: session not on the server, empty message list, list fetch failing). The brief may be fine; restarting will not help until the cause is fixed. Check the server and `sid` (`start-brief.sh` writes `sid` only after the launch message is accepted), then restart. |
+| 11 no verdict | A review session went idle without the "Ready to merge: yes/no" (or "Ready to implement") line its prompt asked for: the report stopped short (seen with MiMo). Prompt the session to finish the report, ending with that line; restart the watcher. A follow-up you send a review session by hand must ask for that line again: the expectation stays until the next `--refetch` or cross-examination. |
 
 Send prompts with the API (`POST /api/session/<sid>/prompt` `{text}`, via `oc_api` in
-`scripts/lib/api.sh`).
+`scripts/lib/api.sh`). Its third argument is a **file** holding the body, not the JSON text:
+`jq -n --arg t "<message>" '{text: $t}' > body.json; oc_api POST /api/session/<sid>/prompt body.json`.
 
 ## Parallel briefs: integrate early
 While two or more briefs run, run `bash scripts/integrate.sh --project <p>` after each watcher

@@ -9,6 +9,8 @@ Your own findings: withdraw one only for a concrete reason (its report or a line
 
 Severity: do not dispute a grade that differs from yours by one step (Critical/Important, Important/Minor). Flag a two-step difference (Critical against Minor) with evidence.
 
+Never type the literal tool-call tag (tool_call in angle brackets), not even to quote it: your turn is cut off there. If you must name it, write TC-TAG.
+
 Keep it compact, about 60 lines. End with exactly these two sections:
 
 ## Withdrawn
