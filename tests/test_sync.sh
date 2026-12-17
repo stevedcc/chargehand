@@ -301,4 +301,45 @@ test_fetch_says_when_a_branch_moved_with_nothing_new() {
     repos; g -C "$C" checkout -q -b brief/x
     out="$(sync fetch 2>/dev/null)"; assert_contains "named" "$out" "Moved, nothing beyond main: agent/brief/x"
 }
+
+# fake_verify RC: sudo stands for the launcher: filtered lines, the marker, then everything.
+fake_verify() {
+    mkdir -p "$TEST_TMP/bin"
+    cat > "$TEST_TMP/bin/sudo" <<XEOF
+#!/bin/sh
+printf '%s\n' 'Verifying abc lane' 'Failed!  - Failed: 1' '=== chargehand: full output ===' \
+    'Restore complete' '  Failed Ns.Cls.Name [5 s]' '   boom' 'not ok 2 - adds up' '  FAIL  saves state'
+printf 'escape \033[2Jhere\n'
+exit $1
+XEOF
+    chmod +x "$TEST_TMP/bin/sudo"
+}
+logs() { ls "$HARNESS_STATE_DIR"/demo/verify-logs/*.log 2>/dev/null; }
+test_verify_keeps_the_full_log_and_names_failing_tests() {
+    repos; fake_verify 10
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 10" "$?" "10"
+    assert_not_contains "the full output is not on screen" "$out" "Restore complete"
+    assert_contains "names them" "$out" "Failed Ns.Cls.Name"
+    assert_contains "TAP too" "$out" "not ok 2 - adds up"
+    assert_contains "and this repo's form" "$out" "FAIL  saves state"
+    log="$(logs)"; assert_contains "says where" "$out" "$log"
+    assert_contains "everything is in it" "$(cat "$log")" "Restore complete"
+    assert_contains "stripped" "$(cat "$log")" "escape here"
+}
+test_verify_takes_the_projects_failing_test_pattern_and_prunes_logs() {
+    repos; fake_verify 10
+    jq '. + {failed_test_pattern: "^Restore"}' "$HARNESS_CONFIG_DIR/projects/demo.json" > "$TEST_TMP/p" && mv "$TEST_TMP/p" "$HARNESS_CONFIG_DIR/projects/demo.json"
+    mkdir -p "$HARNESS_STATE_DIR/demo/verify-logs"
+    for i in $(seq 25); do touch -d "2026-01-01 00:00:$i" "$HARNESS_STATE_DIR/demo/verify-logs/old$i.log"; done
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"
+    assert_contains "by the project's pattern" "$out" $'Failing tests:\n  Restore complete'
+    assert_eq "20 logs kept" "$(logs | wc -l)" "20"
+    if [ -e "$HARNESS_STATE_DIR/demo/verify-logs/old1.log" ]; then fail "the oldest went"; else ok "the oldest went"; fi
+}
+test_a_passing_verify_keeps_its_log_quietly() {
+    repos; fake_verify 0
+    out="$(PATH="$TEST_TMP/bin:$PATH" sync verify main 2>&1)"; assert_eq "exit 0" "$?" "0"
+    assert_not_contains "no failing list" "$out" "Failing tests:"
+    assert_contains "says where" "$out" "$(logs)"
+}
 run_tests

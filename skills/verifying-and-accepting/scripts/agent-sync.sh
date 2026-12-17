@@ -9,6 +9,8 @@
 #                  inside the sandbox (never as you). Exit 0 passed; 10 the build or a suite failed or
 #                  timed out; 3 another verify of the project is running; 4 the sandbox could not
 #                  start; other: could not run (sudo refused, old launcher)
+#                  The whole output is kept in the state folder (verify-logs/, the newest 20); a
+#                  failure lists the failing tests by name ("failed_test_pattern" in the project).
 #                  --wait: queue behind a running verify of the project instead of exit 3 (says
 #                  so once, retries every CHARGEHAND_VERIFY_POLL_SEC, default 30), up to
 #                  CHARGEHAND_VERIFY_WAIT_MAX_SEC (default 7200), then exit 75. Prints
@@ -24,7 +26,7 @@
 set -euo pipefail
 HARNESS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$HARNESS_ROOT/scripts/lib/harness.sh"
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 [ "${1:-}" = --project ] && [ "$#" -ge 2 ] || { usage; exit 2; }
 project="$2"; shift 2
 cmd="${1:-}"; [ "$#" -gt 0 ] && shift
@@ -85,6 +87,14 @@ verify)
             printf '%s\n' "$line"
         done
     }
+    # The whole output is kept (the newest 20 logs); what follows the launcher's marker line is
+    # only kept, not shown.
+    logdir="$HARNESS_STATE_DIR/$project/verify-logs"; mkdir -p "$logdir"
+    log="$logdir/${sha:0:12}-$(date +%Y%m%dT%H%M%S)-$$.log"; : > "$log"
+    { ls -1t "$logdir"/*.log | tail -n +21 | xargs -r -d '\n' rm -f; } || true
+    keep_log() {
+        LC_ALL=C awk -v f="$log" '{ print >> f } $0 == "=== chargehand: full output ===" { hide = 1 } !hide { print; fflush() }'
+    }
     poll="${CHARGEHAND_VERIFY_POLL_SEC:-30}"; deadline=$(( $(date +%s) + ${CHARGEHAND_VERIFY_WAIT_MAX_SEC:-7200} )); told=0
     if [ -n "$lane" ]; then
         valid_name "$project" || die "bad project name \"$project\""
@@ -103,10 +113,10 @@ verify)
             # Config values are passed as separate arguments, never through a shell string. The lane's
             # sshd runs the remote command through the lane user's shell; sha and project are validated.
             ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -- "$lane_ssh" .local/bin/chargehand-lane verify --project "$project" "$sha" 2>&1 \
-                | agent_text | announce_start || rc="${PIPESTATUS[0]}"   # runner output is agent-authored text
+                | agent_text | keep_log | announce_start || rc="${PIPESTATUS[0]}"   # runner output is agent-authored text
         else
         sudo -n -u "$(config_get agent_user opencode)" "$(config_get launcher /usr/local/bin/chargehand-sandbox)" \
-            --verify --project "$project" "$sha" 2>&1 | agent_text | announce_start || rc="${PIPESTATUS[0]}"   # test output is agent-authored text
+            --verify --project "$project" "$sha" 2>&1 | agent_text | keep_log | announce_start || rc="${PIPESTATUS[0]}"   # test output is agent-authored text
         fi
         [ "$rc" = 3 ] && [ "$wait" = 1 ] || break
         if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -115,6 +125,14 @@ verify)
         [ "$told" = 1 ] || { echo "chargehand: another verify of $project is running; waiting $(date +%H:%M)" >&2; told=1; }
         sleep "$poll"
     done
+    # Named from the whole log, so an output filter can never hide them. A project whose tests
+    # print another form sets "failed_test_pattern" (an ERE matching the line).
+    if [ "$rc" = 10 ]; then
+        pattern="$(project_get "$project" failed_test_pattern '^[[:space:]]*Failed [^[:space:]]+ \[|^not ok |^FAILED |^--- FAIL: |^[[:space:]]+FAIL  ')"
+        failing="$(grep -aE -- "$pattern" "$log" | sed 's/^[[:space:]]*//' | awk '!seen[$0]++' | head -50 || true)"
+        [ -z "$failing" ] || { echo "Failing tests:"; sed 's/^/  /' <<<"$failing"; }
+    fi
+    [ ! -s "$log" ] || echo "chargehand: full output: $log"
     case "$rc" in
         0) ;;
         10) echo "chargehand: verify FAILED: the build or a suite failed or timed out (see above)" >&2; exit 10 ;;

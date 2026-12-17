@@ -329,6 +329,11 @@ set -euo pipefail
 # Every build, suite and E2E command runs under a timeout: a hung test (a stuck container, a
 # suspend) must end the verify, not wait for the orchestrator's own limit. A timeout is a failure.
 exec 7>&1   # the script's own output: what goes here is not filtered with a suite's
+# Everything the suites print, unfiltered, follows the run's own output after a marker line
+# (agent-sync.sh keeps it in a log and does not show it).
+full="$(mktemp /tmp/verify-full.XXXXXX)"
+dump_full() { echo "=== chargehand: full output ==="; cat "$full"; rm -f "$full"; }
+trap dump_full EXIT
 run_limited() {   # run_limited "<command>"
     local rc=0
     timeout -k 30 "${VERIFY_TIMEOUT_MIN}m" bash -c "$1" || rc=$?
@@ -355,15 +360,15 @@ if [ -n "$VERIFY_BUILD" ]; then
 fi
 while IFS= read -r t <&3; do
     [ -n "$t" ] || continue
-    run_limited "$t" 2>&1 | grep -E -A1 "$TEST_FILTER" || status=1
+    run_limited "$t" 2>&1 | tee -a "$full" | grep -E -A1 "$TEST_FILTER" || status=1
     [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 done 3<<<"$VERIFY_TESTS"
 if [ -n "$E2E_COMMAND" ]; then
     # Instances a killed earlier verify left on this range would fail this run on ports in use.
     stop_e2e
-    trap stop_e2e EXIT
+    trap 'stop_e2e; dump_full' EXIT
     cmd="${E2E_COMMAND//\{N\}/$E2E_INSTANCES}"; cmd="${cmd//\{K\}/$E2E_VERIFY_FIRST}"
-    run_limited "$cmd" 2>&1 | grep -E -A1 "$TEST_FILTER" || status=1
+    run_limited "$cmd" 2>&1 | tee -a "$full" | grep -E -A1 "$TEST_FILTER" || status=1
     [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 fi
 [ "$status" -eq 0 ] || exit 10

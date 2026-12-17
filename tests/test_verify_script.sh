@@ -23,4 +23,22 @@ test_a_commit_only_the_mirror_has_is_verified() {
     out="$(UPSTREAM="$TEST_TMP/mirror.git" run_verify 'echo "Passed! all"')"; assert_eq "passes" "$?" "0"
     assert_contains "that commit" "$out" "owner side"
 }
+
+MARK='=== chargehand: full output ==='
+test_the_full_output_follows_the_filtered_one() {
+    clone_with_work
+    out="$(BUILD='echo building' run_verify 'echo "noise line"; echo "Passed! 3"' 'echo "e2e noise"; echo "Passed! e2e"')"; assert_eq "passes" "$?" "0"
+    shown="$(sed "/^$MARK\$/,\$d" <<<"$out")"; full="$(sed -n "/^$MARK\$/,\$p" <<<"$out")"
+    assert_not_contains "noise filtered above" "$shown" "noise"
+    assert_contains "summary shown" "$shown" "Passed! 3"
+    assert_contains "suite noise kept below" "$full" "noise line"
+    assert_contains "E2E too" "$full" "e2e noise"
+}
+test_the_full_output_follows_a_failure_and_a_timeout() {
+    clone_with_work
+    out="$(run_verify 'echo "  Failed A.B [1 s]"; echo detail; exit 1')"; assert_eq "failed" "$?" "10"
+    assert_contains "kept" "$(sed -n "/^$MARK\$/,\$p" <<<"$out")" "detail"
+    rm -rf "$TEST_TMP/out"; out="$(MIN=0.02 run_verify 'echo before; sleep 30')"
+    assert_contains "what a hung suite printed is kept" "$(sed -n "/^$MARK\$/,\$p" <<<"$out")" "before"
+}
 run_tests
