@@ -4,11 +4,21 @@ ROLES=(implementer task_review final_review low_level)
 
 # How much of the "how" a brief must decide, per implementer model: models.json's "brief_detail"
 # ({"provider/model": level}), an ordered scale light < medium < full; no entry reads as full.
-# Only light and full are defined so far (medium: issue #42).
+# Only light and full are defined so far; medium (between them) is named in #42 and not built.
 models_detail() {
+    [ -f "$HARNESS_CONFIG_DIR/models.json" ] || die "missing config file $HARNESS_CONFIG_DIR/models.json"
     jq -r --arg m "$1" '.brief_detail[$m] // "full"' "$HARNESS_CONFIG_DIR/models.json"
 }
-_detail_rank() { case "$1" in light) echo 1 ;; medium) echo 2 ;; full) echo 3 ;; *) return 1 ;; esac; }
+_detail_rank() { case "$1" in light) echo 1 ;; full) echo 3 ;; *) return 1 ;; esac; }
+
+# _brief_header REPO TAG TARGET BRIEF: the brief's lines before its first "## " (from brief/TAG,
+# else from TARGET). The whole file is read first: a pipe cut short by awk would fail under pipefail.
+_brief_header() {
+    local text
+    text="$(git -C "$1" cat-file blob "refs/heads/brief/$2:$4" 2>/dev/null \
+        || git -C "$1" cat-file blob "refs/heads/$3:$4")" || die "cannot read the brief $4"
+    awk '{ sub(/\r$/, "") } /^ ? ? ?##([ \t]|$)/ { exit } { print }' <<<"$text"
+}
 
 # brief_detail_check MODEL REPO TAG TARGET BRIEF [FORCE]: the brief's "Detail: light|full" header
 # line (before its first "## ") against what MODEL needs. A brief lighter than that dies unless
@@ -16,12 +26,14 @@ _detail_rank() { case "$1" in light) echo 1 ;; medium) echo 2 ;; full) echo 3 ;;
 # read from brief/TAG, else from TARGET. An empty MODEL (no implementer named) checks nothing.
 brief_detail_check() {
     local model="$1" repo="$2" tag="$3" target="$4" brief="$5" force="${6:-0}" text line level need have want
-    text="$(git -C "$repo" cat-file blob "refs/heads/brief/$tag:$brief" 2>/dev/null \
-        || git -C "$repo" cat-file blob "refs/heads/$target:$brief")" || die "cannot read the brief $brief"
-    line="$(awk '{ sub(/\r$/, "") } /^## / { exit } /^Detail:/ { print; exit }' <<<"$text")"
+    text="$(_brief_header "$repo" "$tag" "$target" "$brief")"
+    line="$(grep -m1 '^Detail:' <<<"$text" || true)"
     if [ -z "$line" ]; then
+        # Nearly the line ("detail:", "**Detail:**", "- Detail :") must not read as none at all.
+        line="$(grep -m1 -iE '^[[:space:]]*([-+*>#]+[[:space:]]*)?[*_]*details?[*_]*[[:space:]]*:' <<<"$text" || true)"
+        [ -z "$line" ] || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\" at the start of its own line"
         level=full
-        echo "chargehand: warning: the brief has no \"Detail:\" line: treated as full" >&2
+        echo "chargehand: warning: the brief has no \"Detail:\" line above its first \"## \": treated as full" >&2
     else
         level="${line#Detail:}"; level="${level//[[:space:]]/}"
         _detail_rank "$level" >/dev/null || die "the brief says \"$line\": write \"Detail: light\" or \"Detail: full\""
@@ -68,6 +80,22 @@ _MODELS_JQ_DEFS='
   def live($s; $today): [ .[] | select(($s[prov].ends // "9999-12-31") >= $today) ];
 '
 
+# brief_detail_fallbacks EFFECTIVE MODEL REPO TAG TARGET BRIEF: an OpenCode session may switch to
+# another live implementer model by itself (a quota or authentication error), where nothing checks
+# again: warn about each that needs more detail than the brief has. Call after brief_detail_check.
+brief_detail_fallbacks() {
+    local eff="$1" model="$2" repo="$3" tag="$4" target="$5" brief="$6" level m today="${HARNESS_TODAY:-$(date +%F)}"
+    level="$(_brief_header "$repo" "$tag" "$target" "$brief")"
+    level="$(sed -n 's/^Detail:[[:space:]]*//p' <<<"$level" | sed -n '1s/[[:space:]]*$//p')"
+    [ "$level" = light ] || return 0
+    while read -r m; do
+        [ -n "$m" ] && [ "$m" != "$model" ] || continue
+        [ "$(models_detail "$m")" = light ] \
+            || echo "chargehand: warning: the brief is light but fallback $m needs full: add the detail if the session may switch to it" >&2
+    done < <(jq -r --argjson e "$eff" --arg today "$today" --argjson fams '{}' "$_MODELS_JQ_DEFS"'
+        .subscriptions as $s | ($e.implementer // []) | live($s; $today)[] | select(prov != "claude-sandbox")' "$HARNESS_CONFIG_DIR/models.json")
+}
+
 # models_check EFFECTIVE [FAMILIES]: problems, one per line; no output means usable. Every live
 # reviewer model is compared with every live implementer model, fallbacks included, so a fallback
 # switch cannot put a model's own family on its review. FAMILIES maps
@@ -99,7 +127,7 @@ models_check() {
           | select(($m | fam) == ($i.value | fam))
           | if $i.key == 0 then "role \($r): \($m) is the same model family as the implementer"
             else "role \($r): \($m) shares a family with implementer fallback \($i.value)" end ),
-        ( .brief_detail // {} | to_entries[] | select(.value != "light" and .value != "medium" and .value != "full")
+        ( .brief_detail // {} | to_entries[] | select(.value != "light" and .value != "full")
           | "brief_detail \(.key): \"\(.value)\" is not light or full" )
     ' "$HARNESS_CONFIG_DIR/models.json"
 }

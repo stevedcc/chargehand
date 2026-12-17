@@ -221,6 +221,9 @@ test_brief_detail_levels() {
     out="$(HARNESS_TODAY=2026-10-10 script --project p)"; assert_eq "exit 0" "$?" "0"
     assert_contains "each implementer's level, missing reads as full" "$out" \
         'Brief detail: `xm/mimo-v2.6-pro` light; `go/mimo-v2.6-pro` full'
+    assert_eq "line ends at the last level" "$(grep -c 'full$' <<<"$out")" "1"
+    write_models "$(jq '.brief_detail = {"xm/mimo-v2.6-pro": "medium"}' <<<"$MODELS")"
+    out="$(HARNESS_TODAY=2026-10-10 script --project p)"; assert_eq "medium is not defined yet" "$?" "3"
     write_models "$(jq '.brief_detail = {"xm/mimo-v2.6-pro": "lite"}' <<<"$MODELS")"
     out="$(HARNESS_TODAY=2026-10-10 script --project p)"; assert_eq "a bad level is a problem" "$?" "3"
     assert_contains "says which" "$out" 'brief_detail xm/mimo-v2.6-pro: "lite" is not light or full'

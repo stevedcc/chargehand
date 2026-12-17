@@ -65,10 +65,12 @@ owner's.
 - **Test before code:** see each new test fail for the right reason before writing what makes it
   pass. Break-it-once is not a substitute for that red run. When a test needs a new seam to
   compile, add a stub with the old behaviour first, so that the test can fail.
-- **Never a bare `git stash`** (it is easy to lose or to apply in the wrong place): make a WIP
-  commit, and leave it in the history.
-- **Commit from the index**, after checking `git diff --cached --stat`: never `git commit -- <paths>`,
-  which commits those files whole and ignores what you staged.
+- **Never `git stash` to set work aside**, with or without a message (it is easy to lose or to
+  apply in the wrong place): make a WIP commit, leave it in the history, and name it in your report.
+- **Partial staging:** check `git diff --cached --stat` before committing. Never
+  `git commit -- <paths>` when you staged only part of a file: it commits those files whole and
+  ignores what you staged. Commit from the index then (`git commit -F <msg>`), even where AGENTS.md
+  asks for a path list.
 - **No line-ending rewrites:** before reporting, `git diff --stat <base>` and
   `git diff --stat --ignore-cr-at-eol <base>` (`<base>`: the commit your work started from) must
   match.

@@ -213,8 +213,7 @@ test_a_full_brief_to_a_light_implementer_warns_and_launches() {
     assert_eq "one warning line" "$(grep -c 'more detail than go/mimo-v2.6-pro needs' <<<"$out")" "1"
     brief_text '# Brief\nDetail: light\n\n## Item 1'
     out="$(launch --dry-run)"; assert_eq "light to light" "$?" "0"
-    assert_not_contains "no detail warning" "$out" "Detail"
-    assert_not_contains "no detail warning either" "$out" "needs"
+    assert_not_contains "no detail warning" "$out" "chargehand: warning:"
 }
 test_a_brief_without_a_detail_line_warns_and_reads_as_full() {
     start_api; setup_project
@@ -234,5 +233,25 @@ test_resume_on_a_fallback_checks_the_fallback() {
     out="$(launch --resume --role implementer=km/glm-5.4)"; assert_eq "refused" "$?" "2"
     assert_contains "names the fallback" "$out" "km/glm-5.4 needs full"
     assert_eq "old session kept" "$(cat "$HARNESS_STATE_DIR/demo/briefs/07a/sid")" "ses_new"
+}
+
+test_a_detail_line_that_is_nearly_right_is_refused() {
+    start_api; setup_project
+    for t in '# Brief\ndetail: light' '# Brief\n**Detail:** light' '# Brief\n Detail: light' '# Brief\n- Detail : light' '# Brief\nDetails: light' \
+             '# Brief\nDetail: medium' '# Brief\n  ## Item 1\nDetail: light\n## Item 2\nx'; do
+        brief_text "$t"; out="$(launch --dry-run)"; rc=$?
+        case "$t" in *'  ## Item'*) assert_contains "an indented heading ends the header" "$out" 'has no "Detail:" line' ;;
+            *) assert_eq "refused: $t" "$rc" "2" ;; esac
+    done
+    brief_text '# Brief\nThe details: see below.\n'
+    out="$(launch --dry-run)"; assert_eq "prose is not a declaration" "$?" "0"
+}
+test_a_fallback_that_needs_more_detail_is_named_at_launch() {
+    start_api; setup_project; brief_text '# Brief\nDetail:light '
+    write_models "$(jq '.roles.implementer = ["go/mimo-v2.6-pro", "km/glm-5.4"] | .brief_detail = {"go/mimo-v2.6-pro": "light"}' <<<"$MODELS")"
+    out="$(launch --dry-run)"; assert_eq "launches" "$?" "0"
+    assert_contains "warns" "$out" "the brief is light but fallback km/glm-5.4 needs full"
+    write_models "$(jq '.brief_detail["km/glm-5.4"] = "light"' "$HARNESS_CONFIG_DIR/models.json")"
+    out="$(launch --dry-run)"; assert_not_contains "a light fallback" "$out" "needs full"
 }
 run_tests

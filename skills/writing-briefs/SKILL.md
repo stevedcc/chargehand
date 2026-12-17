@@ -11,6 +11,7 @@ what the owner will see, and anything not asked for is out of scope. Agents impl
 what it says, so every number in it must be right.
 
 ## Shape
+The full shape; see "Detail" for a light brief.
 ```
 # Brief <id>: <outcome>
 Detail: light|full
@@ -25,10 +26,12 @@ Read AGENTS.md first. One commit per item, TDD, break-it-once, E2E twice at the 
 
 ## Detail: light or full
 `models.sh --project <p>` shows what each implementer needs (models.json's `brief_detail`; no
-entry means full). Say which you wrote in a `Detail:` line above the first `## `. The launchers
-refuse a brief lighter than the implementer needs (`--force` overrides) and warn about a heavier
-one, also on `--resume` with a fallback model, so a light brief's fallback must take light briefs
-too or the resume needs `--force`.
+entry means full). Say which you wrote in a `Detail:` line above the first `## ` (no line: a
+warning, read as full). The launchers refuse a brief lighter than the implementer needs (`--force`
+overrides) and warn about a heavier one. Fallbacks count too: a first launch whose first model is
+at its busy limit, or a `--resume` naming one, is checked against it; a running OpenCode session
+that switches by itself is not, so `start-brief.sh` only warns about fallbacks that need more.
+`start-claude-brief.sh` checks only with `--model`.
 - **full**: the design is decided, with exact values (the shape above).
 - **light**: each item gives the outcome, the owner's decisions, the constraints and the
   acceptance rows; how to build it is the implementer's. Every rule needs a test row for the case
@@ -45,7 +48,8 @@ value matters (layout sizes, anything touching secrets).
   boxes inside boxes; never only "the CSS has value X" or "looks right".
 - **Tests never depend on database state**: each test creates the data it asserts on, scoped so
   other tests' rows can't change the answer.
-- **Break-it-once per key test**: name the line to revert and the test that must then fail.
+- **Break-it-once per key test**: name the line to revert (in a light brief, the behaviour) and
+  the test that must then fail.
 - **Owner-visible facts first**: reproduce the owner's report in the brief; if you guessed a
   cause, say so and make the agent confirm it before fixing.
 - **Memory limits for user content**: a brief for code that decodes or buffers it states the

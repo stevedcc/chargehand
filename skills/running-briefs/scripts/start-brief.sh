@@ -94,6 +94,7 @@ case "$impl" in "$CLAUDE_ENGINE"/*)
 esac
 [ "$dry" -eq 1 ] || echo "chargehand: implementer model: $impl" >&2
 brief_detail_check "$impl" "$repo" "$tag" "$target" "$brief" "$force"
+brief_detail_fallbacks "$eff" "$impl" "$repo" "$tag" "$target" "$brief"
 # The session starts in the project's agent clone: without a location the server uses its own
 # working directory, the first project it mounted, whatever project this is.
 clone="$(project_get "$project" agent_clone)"

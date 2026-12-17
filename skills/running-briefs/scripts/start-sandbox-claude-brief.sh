@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
         --resume) resume=1; shift ;;
         --dry-run) dry=1; shift ;;
         --force) force=1; shift ;;
-        -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done

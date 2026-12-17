@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
         --first-instance) first="$2"; shift 2 ;;
         --model) model="$2"; shift 2 ;;
         --force) force=1; shift ;;
-        -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument \"$1\"" ;;
     esac
 done

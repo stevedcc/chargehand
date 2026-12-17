@@ -19,7 +19,7 @@ done
 [ -n "$project" ] || die "--project is required"
 eff="$(models_effective "$project" "${roles[@]}")"
 models_render "$eff" $paid
-# The brief writer needs this before writing: a fallback that needs more detail cannot take a light brief.
+# The brief writer needs this before writing: write at the level of the model that needs the most.
 detail="$(jq -r '.implementer // [] | .[]' <<<"$eff" | while IFS= read -r m; do printf '`%s` %s\n' "$m" "$(models_detail "$m")"; done)"
 [ -z "$detail" ] || echo "Brief detail: ${detail//$'\n'/; }"
 if jq -e '(.implementer // [])[0] // "" | startswith("claude-sandbox/")' <<<"$eff" >/dev/null; then

@@ -271,11 +271,12 @@ test_both_rules_files_carry_the_launch_lessons() {
         r="$(tr '\n' ' ' < "$HARNESS_ROOT/implementer/$f" | sed 's/  */ /g')"
         assert_contains "$f: red run first" "$r" "add a stub with the old behaviour first, so that the test can fail"
         assert_contains "$f: break-it-once is no red run" "$r" "Break-it-once is not a substitute"
-        assert_contains "$f: stash" "$r" "Never a bare \`git stash\`"
-        assert_contains "$f: commit from the index" "$r" "never \`git commit -- <paths>\`"
+        assert_contains "$f: stash" "$r" "Never \`git stash\` to set work aside"
+        assert_contains "$f: partial staging commits from the index" "$r" "Never \`git commit -- <paths>\` when you staged only part of a file"
+        assert_contains "$f: precedence over AGENTS.md" "$r" "even where AGENTS.md asks for a path list"
         assert_contains "$f: line endings" "$r" "git diff --stat --ignore-cr-at-eol"
         assert_contains "$f: hung tool" "$r" "waits for input"
     done
-    assert_not_contains "no contradiction left" "$(cat "$HARNESS_ROOT/implementer/claude-subagent-rules.md")" 'git commit -F <msg> -- <paths>'
+    assert_contains "an explicit path list otherwise" "$(cat "$HARNESS_ROOT/implementer/claude-subagent-rules.md")" 'git commit -F <msg> -- <paths>'
 }
 run_tests
