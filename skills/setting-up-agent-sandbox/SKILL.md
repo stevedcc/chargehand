@@ -101,8 +101,9 @@ The server deletes old entries when it starts and every hour (it says what in it
 - **Age** is that of the newest thing inside an entry. The folders `opencode` and `claude-<uid>`,
   which all sessions share, are judged by what they hold.
 - **Kept whatever its age, and named:** what a running process has open, and a repository with
-  uncommitted changes, a stash, or commits that no ref of a clone or mirror has. These pile up:
-  look at them now and then. Commits only the reflog has (amended or reset away) do not count.
+  uncommitted changes, a stash, or commits that no ref of a clone or mirror has, those only its
+  reflog still has included. So is one that cannot be read, that a worktree elsewhere belongs to, or
+  whose git filters need to write (Git LFS). These pile up: look at them now and then.
 - **By hand:** `sudo -n -u <agent> /usr/local/bin/chargehand-sandbox --clean-tmp --dry-run` lists what
   would go; without `--dry-run` it goes.
 - Setup tells systemd-tmpfiles to leave the folders alone (`/etc/tmpfiles.d/chargehand.conf`).

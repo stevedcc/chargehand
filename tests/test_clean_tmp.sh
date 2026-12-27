@@ -103,6 +103,12 @@ test_a_commit_only_loose_in_the_clone_is_kept() {
     git -C "$TEST_TMP/clone" cat-file -e "$(git -C "$T/r" rev-parse HEAD)" && ok "the clone has the object"
     clean_all >/dev/null; stays r
 }
+test_commits_only_the_reflog_has_are_kept() {
+    setup; git clone -q "$TEST_TMP/clone" "$T/reset"; git -C "$T/reset" commit -q --allow-empty -m x; git -C "$T/reset" reset -q --hard HEAD~1
+    git clone -q "$TEST_TMP/clone" "$T/moved"; git -C "$T/moved" checkout -q --detach; git -C "$T/moved" checkout -q main
+    in_box "cd $TEST_TMP/clone && git worktree add -q --detach /tmp/tree && cd /tmp/tree && git commit -q --allow-empty -m y && git checkout -q --detach HEAD~1"
+    clean_all >/dev/null; stays reset; stays tree; gone moved
+}
 test_linked_worktrees_of_the_clone() {
     setup
     in_box "cd $TEST_TMP/clone && for w in wclean wdirty wloose; do git worktree add -q --detach /tmp/\$w; done
@@ -132,6 +138,18 @@ test_what_a_process_uses_is_kept() {
     out="$(clean_all)"
     stays cwd; stays open; stays opencode/used; stays sock; gone idle; gone opencode/idle
     assert_contains "says why" "$out" "kept open: in use by a running process"
+    kill "$pid"; wait "$pid" 2>/dev/null
+}
+test_a_sockets_name_cannot_pass_for_the_lists_end() {
+    # /proc/net/unix shows a socket's path as it was bound. /tmp//done once read as the "/done" that
+    # ends the list of what is in use, and the rest of that list as what to delete.
+    setup; mkdir "$T/used" "$T/zz" "$T/idle"
+    in_box 'cd /tmp/used; exec python3 -c "import socket,time
+k=[socket.socket(socket.AF_UNIX) for _ in range(3)]
+k[0].bind(\"/tmp//done\"); k[1].bind(\"/tmp/./zz/../zz//s\"); open(\"ready\",\"w\"); time.sleep(60)"' & local pid=$!
+    for _ in $(seq 50); do [ -e "$T/used/ready" ] && break; sleep 0.1; done
+    out="$(clean_all)"; stays used; stays zz; stays done; gone idle
+    assert_contains "used is known to be in use" "$out" "kept used: in use by a running process"
     kill "$pid"; wait "$pid" 2>/dev/null
 }
 test_git_config_of_an_agents_repository_runs_only_in_the_sandbox() {
@@ -214,7 +232,7 @@ test_a_commit_only_the_mirror_has_is_elsewhere() {
     setup; git clone -q "$TEST_TMP/mirror.git" "$T/r"; git -C "$T/r" commit -q --allow-empty -m m
     git -C "$T/r" push -q origin HEAD:refs/heads/m; git -C "$T/r" remote remove origin
     clean_all >/dev/null; gone r
-    # The mirror is another user's there; git must read it all the same.
+    # In production the mirror is another user's: git reads one it is pointed at with --git-dir.
     assert_eq "whoever owns it" "$(GIT_TEST_ASSUME_DIFFERENT_OWNER=1 git --git-dir="$TEST_TMP/mirror.git" -c safe.directory='*' rev-parse --is-bare-repository)" "true"
 }
 test_the_server_starts_the_cleaner_without_its_password() {
@@ -232,7 +250,6 @@ test_the_server_starts_the_cleaner_without_its_password() {
     kill "$server"; wait "$server" 2>/dev/null
 }
 test_the_folder_is_private() {
-    [ -S "/run/user/$(id -u)/podman/podman.sock" ] || { echo "  skip  no podman socket"; return; }
     setup; chmod 755 "$T"; CHARGEHAND_ETC="$TEST_TMP/etc" bash "$SCRIPT" --selftest --project t >/dev/null 2>&1
     assert_eq "mode" "$(stat -c %a "$T")" "700"
 }

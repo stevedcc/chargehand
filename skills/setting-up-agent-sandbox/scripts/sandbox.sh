@@ -38,8 +38,8 @@
 # Exit codes: 0 ok (verify: build and every suite passed); 10 verify ran and the build, a suite or
 # the E2E run failed or timed out; 3 another verify of this project is running; 4 the sandbox could
 # not start (no Podman socket); 2 usage or config; anything else (1, 128 ...) the sandbox or the
-# checkout itself failed. clean-tmp: 0; 1 a
-# folder could not be cleaned or an entry not deleted (what cannot be read is kept, and named). serve and selftest: 0, or the failure's own code. claude: claude's own
+# checkout itself failed. clean-tmp: 0,
+# also when a folder is skipped or something kept (it says so); 1 cleaning or a deletion failed. serve and selftest: 0, or the failure's own code. claude: claude's own
 # code; 3 another run of this brief is going; 2 usage, config, a missing exchange file or worktree.
 set -euo pipefail
 
@@ -168,9 +168,10 @@ newer() {
 if [ "$PASS" = delete ]; then
     deleted=0 kb=0 status=0
     while IFS= read -r -d '' e && [ "$e" != /done ]; do
+        case "/$e/" in *//* | */./* | */../*) say "not an entry's name: $(printf '%q' "$e")"; status=1; continue ;; esac
         q="$(printf '%q' "$e")"
         if [ -n "${busy["$e"]:-}" ]; then say "kept $q: it came into use"; continue; fi
-        if ! new="$(newer "$e")" || [ -n "$new" ]; then say "kept $q: it changed"; continue; fi
+        if ! new="$(newer "$e")" || [ -n "$new" ]; then say "kept $q: it changed or cannot be read"; continue; fi
         size="$(du -skx -- "./$e" 2>/dev/null | cut -f1)"
         # Read-only folders (a Go module cache) refuse rm. Only folders: a file may be hard-linked.
         [ -L "$e" ] || find "./$e" -type d ! -perm -u+rwx -exec chmod u+rwx {} + 2>/dev/null
@@ -234,12 +235,12 @@ hold() {
                 case "$p/" in "$e"/*) continue ;; /tmp/*) [ -e "$p" ] || continue ;; esac
                 echo "a worktree elsewhere belongs to it"; return
             done < <(sed -n 's/^worktree //p' <<<"$trees")
-            # The refs, HEADs and stash; not the reflog: what was amended or reset away was dropped
-            # on purpose.
-            st="$(g "$d" rev-list --all --not --remotes)" ;;
+            # The reflog too: a commit amended or reset away may be the only copy of some work.
+            st="$(g "$d" rev-list --all --reflog --not --remotes)" ;;
         *)  # A linked worktree: its branches and stash live in the other repository, but a detached
-            # HEAD does not.
-            if g "$d" rev-parse -q --verify HEAD >/dev/null; then st="$(g "$d" rev-list HEAD --not --glob='refs/*')"; else st=; fi ;;
+            # HEAD, and what its reflog has, do not.
+            st="$( { g "$d" rev-parse -q --verify HEAD; g "$d" log -g --format=%H HEAD; } | sort -u)"
+            [ -z "$st" ] || st="$(g "$d" rev-list --stdin --not --glob='refs/*' <<<"$st")" ;;
     esac || { echo "cannot list its commits"; return; }
     [ -z "$st" ] || elsewhere <<<"$st" || echo "commits that exist nowhere else"
 }
@@ -301,11 +302,16 @@ tmp_in_use() {
             *) continue ;;
         esac
         p="${p% (deleted)}"
+        # No record may be empty or start with a slash: "/done" ends the list.
+        case "$p" in '' | /*) continue ;; esac
         one="${p%%/*}"; printf '%s\0' "$one"
         case "$p" in */*) two="${p#*/}"; printf '%s\0' "$one/${two%%/*}" ;; esac
     done < <( { find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\0' 2>/dev/null || true
                 sed -n 's|^[^/]* \(/.*\)$|\1|p' /proc/[0-9]*/maps /proc/net/unix 2>/dev/null | tr '\n' '\0' || true
-              } | LC_ALL=C grep -zF -e /tmp/ -e "$1/" -e "$me" | sort -zu)   # few of them matter: the loop is slow
+              } | LC_ALL=C grep -zF -e /tmp/ -e "$1/" -e "$me" \
+                | xargs -0r realpath -zms -- | sort -zu)
+    # grep: few of them matter, and the loop is slow. realpath: a socket's path is shown as it was
+    # bound, with whatever // or .. it had.
     [ -n "$seen" ] && printf '/done\0'
 }
 
@@ -361,7 +367,7 @@ if [ "$mode" = clean ]; then
         clean_tmp >&2 || true
         [ "$PRIVATE_TMP_MAX_AGE_MIN" != 0 ] || exit 0
         rc=0; timeout 3600 tail --pid="$until_exit" -s 5 -f /dev/null || rc=$?
-        case "$rc" in 0 | 124) ;; *) sleep 60 ;; esac
+        case "$rc" in 0 | 124) ;; *) echo "chargehand-sandbox: tail --pid failed ($rc): no hourly cleaning" >&2; exit 1 ;; esac
     done
     exit 0
 fi
