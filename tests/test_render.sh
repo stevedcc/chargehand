@@ -159,6 +159,8 @@ test_sudoers() {
     assert_contains "serve" "$out" 'alice ALL=(opencode) NOPASSWD: /usr/local/bin/chargehand-sandbox ""'
     assert_contains "selftest per project" "$out" '/usr/local/bin/chargehand-sandbox --selftest --project other'
     assert_contains "verify per project" "$out" '/usr/local/bin/chargehand-sandbox --verify --project demo *'
+    assert_contains "clean-tmp, in its two fixed forms only" "$out" '/usr/local/bin/chargehand-sandbox --clean-tmp, /usr/local/bin/chargehand-sandbox --clean-tmp --dry-run'
+    assert_not_contains "never with a wildcard" "$out" '--clean-tmp *'
 }
 test_opencode_config_adds_superpowers() {
     local pinned="superpowers@git+https://github.com/obra/superpowers.git#$SUPERPOWERS_VERSION"
@@ -230,7 +232,7 @@ test_sudoers_claude_form() {
     assert_not_contains "absent when not enabled" "$out" "--claude"
     write_config '{"claude_code": {}}'
     out="$(render_sudoers alice opencode /usr/local/bin/chargehand-sandbox demo other)"
-    assert_eq "the whole rule" "$(tail -1 <<<"$out")" 'alice ALL=(opencode) NOPASSWD: /usr/local/bin/chargehand-sandbox "", /usr/local/bin/chargehand-sandbox --selftest --project demo, /usr/local/bin/chargehand-sandbox --verify --project demo *, /usr/local/bin/chargehand-sandbox --selftest --project other, /usr/local/bin/chargehand-sandbox --verify --project other *, /usr/local/bin/chargehand-sandbox --claude --project demo --tag *, /usr/local/bin/chargehand-sandbox --claude --project other --tag *'
+    assert_eq "the whole rule" "$(tail -1 <<<"$out")" 'alice ALL=(opencode) NOPASSWD: /usr/local/bin/chargehand-sandbox "", /usr/local/bin/chargehand-sandbox --selftest --project demo, /usr/local/bin/chargehand-sandbox --verify --project demo *, /usr/local/bin/chargehand-sandbox --selftest --project other, /usr/local/bin/chargehand-sandbox --verify --project other *, /usr/local/bin/chargehand-sandbox --clean-tmp, /usr/local/bin/chargehand-sandbox --clean-tmp --dry-run, /usr/local/bin/chargehand-sandbox --claude --project demo --tag *, /usr/local/bin/chargehand-sandbox --claude --project other --tag *'
     assert_eq "env kept only as before" "$(grep -c env_keep <<<"$out")" "1"
 }
 test_env_claude_settings_and_exchange() {

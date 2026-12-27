@@ -139,6 +139,21 @@ install -o root -g root -m 0755 "$here/sandbox.sh" "$LAUNCHER"
 sed -i -e "s|^HARNESS_ETC=.*|HARNESS_ETC=$ETC|" -e "s|^HARNESS_SHARE=.*|HARNESS_SHARE=$SHARE|" "$LAUNCHER"
 grep -E '^HARNESS_(ETC|SHARE)=' "$LAUNCHER"
 
+step "9b. the sandboxes' private /tmp folders"
+tmp_parent="$(private_tmp_parent)"
+case "$tmp_parent" in "~"*) tmp_parent="$AGENT_HOME${tmp_parent#\~}" ;; esac
+[ -d "$tmp_parent" ] || die "config.json: private_tmp.parent: no folder $tmp_parent"
+if [ -d /etc/tmpfiles.d ]; then render_tmpfiles "$tmp_parent" "$AGENT" > /etc/tmpfiles.d/chargehand.conf; fi
+for d in "$tmp_parent/chargehand-$AGENT" "$tmp_parent/chargehand-$AGENT-verify"; do
+    # Made here because the agent may not be able to write the parent. That parent is world-writable by
+    # default: mkdir fails on anything another user put there first, a link included.
+    if mkdir -m 0700 "$d" 2>/dev/null; then chown "$AGENT:$(id -gn "$AGENT")" "$d"
+    elif [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %U "$d")" != "$AGENT" ]; then
+        die "$d exists and is not a folder of $AGENT's: look at what it is, remove it and run this again"
+    fi
+    echo "$d ($(stat -f -c %T "$d"))"
+done
+
 step "10. implementer rules and subagents in $SHARE (root-owned, read-only to the agent)"
 install -d -o root -g root -m 0755 "$SHARE" "$SHARE/agents"
 render_rules "$HARNESS_ROOT/implementer/rules.md" "$SHARE/rules.md" > "$SHARE/rules.md.tmp"

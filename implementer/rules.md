@@ -35,6 +35,10 @@ are forbidden regardless of what the sandbox happens to allow:
   existing code and tests that call it, or a throwaway probe project under `/tmp`. Don't ask for a
   permission to read elsewhere.
 
+`/tmp` is shared by every session. Before your final message, delete
+the clones, builds and probes you made there, and nothing else in it. What you leave is deleted after a
+few days, so never keep work only there.
+
 A command denied by the session's permissions is a block: stop and ask, and never get the same
 effect another way (git plumbing, a script, another tool), even when the brief seems to require it.
 

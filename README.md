@@ -135,7 +135,8 @@ pattern-applier subagent for repeated mechanical changes.
 [bubblewrap](https://github.com/containers/bubblewrap) as the agent user. Inside, it can see:
 
 - each project's agent clone (read-write; read-only when verifying) and a read-only mirror;
-- a private `/tmp`, the project's toolchain folders, OpenCode's own state;
+- a private `/tmp` (on disk, in `/var/tmp`; old entries are deleted), the project's toolchain
+  folders, OpenCode's own state;
 - the agent user's rootless Podman socket (for Testcontainers);
 - `/usr` and `/etc` read-only.
 

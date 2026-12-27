@@ -109,7 +109,7 @@ test_a_hung_suite_is_killed_at_the_timeout() {
 }
 test_e2e_instances_are_stopped_before_the_run_starts() {
     podman_ok || { echo "  skip  no podman socket"; return; }
-    local name="harness-test-e2e-$$" log="/tmp/chargehand-$(id -un)-verify/e2e-order.log"
+    local name="harness-test-e2e-$$" log="/var/tmp/chargehand-$(id -un)-verify/e2e-order.log"
     rm -f "$log"
     verify_repo "$name" '"e2e_command": "echo run-e2e >> /tmp/e2e-order.log; echo Passed!", "e2e_stop": "echo stop-{I} >> /tmp/e2e-order.log", "e2e_verify_first": 5, "e2e_instances_per_run": 1, "verify_tests": ["echo Passed!"]'
     run_verify "$name" >/dev/null
