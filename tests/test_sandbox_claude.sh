@@ -151,7 +151,7 @@ test_claude_needs_the_engine_enabled_and_the_launch_files() {
 test_serve_never_gets_claudes_files() {
     fake_bwrap; claude_install; claude_config; claude_project
     OPENCODE_SERVER_PASSWORD=x FAKE_BWRAP_NOEXEC=1 FAKE_DIR="$TEST_TMP" PATH="$TEST_TMP/fakebin:$PATH" CHARGEHAND_ETC="$TEST_TMP/etc" \
-        timeout 10 bash "$SCRIPT" </dev/null >/dev/null 2>&1
+        CHARGEHAND_LEGACY_TMP="$TEST_TMP/legacy" timeout 10 bash "$SCRIPT" </dev/null >/dev/null 2>&1
     if [ ! -f "$TEST_TMP/bwrap.args" ]; then echo "  skip  serve did not reach bwrap here (no podman socket)"; return; fi
     assert_eq "no Claude state, install or exchange in the OpenCode server's sandbox" \
         "$(grep -cE "^$TEST_TMP/(cstate|cinst|cbin|x)" "$TEST_TMP/bwrap.args")" "0"

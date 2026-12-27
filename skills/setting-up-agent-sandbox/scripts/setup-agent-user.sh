@@ -145,9 +145,12 @@ case "$tmp_parent" in "~"*) tmp_parent="$AGENT_HOME${tmp_parent#\~}" ;; esac
 [ -d "$tmp_parent" ] || die "config.json: private_tmp.parent: no folder $tmp_parent"
 if [ -d /etc/tmpfiles.d ]; then render_tmpfiles "$tmp_parent" "$AGENT" > /etc/tmpfiles.d/chargehand.conf; fi
 for d in "$tmp_parent/chargehand-$AGENT" "$tmp_parent/chargehand-$AGENT-verify"; do
-    # Made here because the agent may not be able to write the parent. Never touched when it exists:
-    # the launcher refuses one that is not the agent's.
-    [ -e "$d" ] || [ -L "$d" ] || install -d -o "$AGENT" -g "$(id -gn "$AGENT")" -m 0755 "$d"
+    # Made here because the agent may not be able to write the parent. That parent is world-writable by
+    # default: mkdir fails on anything another user put there first, a link included.
+    if mkdir -m 0700 "$d" 2>/dev/null; then chown "$AGENT:$(id -gn "$AGENT")" "$d"
+    elif [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %U "$d")" != "$AGENT" ]; then
+        die "$d exists and is not a folder of $AGENT's: look at what it is, remove it and run this again"
+    fi
     echo "$d ($(stat -f -c %T "$d"))"
 done
 

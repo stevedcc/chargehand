@@ -41,7 +41,7 @@ test_old_entries_go_and_recent_ones_stay() {
     mkdir "$T/build" "$T/.hidden"; echo x > "$T/build/out"; echo x > "$T/file with space"; ln -s /nowhere "$T/link"
     out="$(clean)"; assert_eq "exit 0" "$?" "0"
     stays build; stays .hidden; stays "file with space"
-    assert_contains "counts them" "$out" "deleted 0 (about 0 MB), kept 0, 4 recent"
+    assert_contains "counts them" "$out" "0 to delete, 0 kept, 4 recent"
     out="$(clean_all --dry-run)"; stays build; assert_contains "a dry run names it" "$out" "would delete build"
     out="$(clean_all)"; assert_eq "exit 0" "$?" "0"
     gone build; gone .hidden; gone "file with space"; gone link
@@ -143,6 +143,9 @@ test_git_config_of_an_agents_repository_runs_only_in_the_sandbox() {
     clean_all >/dev/null
     assert_eq "not the clone" "$([ -e "$TEST_TMP/clone/ran" ] && echo ran)" ""
     assert_eq "nor the host" "$([ -e "$TEST_TMP/ran" ] && echo ran)" ""
+    # Judging mounts even /tmp read-only, so the filter shows only by being slow.
+    git -C "$T/evil" config filter.x.clean "sh -c 'sleep 2; cat'"; echo 3 > "$T/evil/f"; touch -d '2 hours ago' "$T/evil/f"
+    local t=$SECONDS; clean_all >/dev/null; assert_eq "the filter does run there" "$([ $((SECONDS - t)) -ge 2 ] && echo yes)" "yes"
 }
 test_verify_and_earlier_folders_are_cleaned_too() {
     setup; local d
@@ -183,6 +186,56 @@ test_it_refuses_a_tmp_that_is_not_the_folder() {
     assert_contains "says so" "$out" "not the folder to clean"
     assert_eq "nothing deleted" "$([ -d "$TEST_TMP/other/y" ] && echo there)" "there"; stays x
 }
+# slow_judge: a bwrap that, between judging and deleting, runs $1 (a process starts using an entry).
+slow_judge() {
+    mkdir -p "$TEST_TMP/bin"
+    { echo '#!/usr/bin/env bash'; printf 'for a; do [ "$a" != delete ] || { %s; }; done\n' "$1"; printf 'exec %q "$@"\n' "$(command -v bwrap)"; } > "$TEST_TMP/bin/bwrap"
+    chmod +x "$TEST_TMP/bin/bwrap"
+}
+test_what_changes_after_judging_is_kept() {
+    setup; mkdir "$T/a" "$T/b"; slow_judge "date > $T/seen; touch -d '+2 minutes' $T/a"
+    out="$(PATH="$TEST_TMP/bin:$PATH" clean_all)"; stays a; gone b; assert_contains "says so" "$out" "kept a: it changed"
+}
+test_what_comes_into_use_after_judging_is_kept() {
+    # The use is seen by the second scan, which runs beside the delete pass's start: so the judge
+    # pass's own end starts the process here.
+    setup; mkdir "$T/a" "$T/b"; mkdir -p "$TEST_TMP/bin"; local real; real="$(command -v bwrap)"
+    cat > "$TEST_TMP/bin/bwrap" <<XEOF
+#!/usr/bin/env bash
+for a; do
+    [ "\$a" != judge ] || { $real "\$@"; rc=\$?; (cd "$T/a" && exec sleep 5) >/dev/null 2>&1 </dev/null & sleep 0.3; exit \$rc; }
+done
+exec $real "\$@"
+XEOF
+    chmod +x "$TEST_TMP/bin/bwrap"
+    out="$(PATH="$TEST_TMP/bin:$PATH" clean_all)"; stays a; gone b; assert_contains "says so" "$out" "kept a: it came into use"
+}
+test_a_commit_only_the_mirror_has_is_elsewhere() {
+    setup; git clone -q "$TEST_TMP/mirror.git" "$T/r"; git -C "$T/r" commit -q --allow-empty -m m
+    git -C "$T/r" push -q origin HEAD:refs/heads/m; git -C "$T/r" remote remove origin
+    clean_all >/dev/null; gone r
+    # The mirror is another user's there; git must read it all the same.
+    assert_eq "whoever owns it" "$(GIT_TEST_ASSUME_DIFFERENT_OWNER=1 git --git-dir="$TEST_TMP/mirror.git" -c safe.directory='*' rev-parse --is-bare-repository)" "true"
+}
+test_the_server_starts_the_cleaner_without_its_password() {
+    [ -S "/run/user/$(id -u)/podman/podman.sock" ] || { echo "  skip  no podman socket"; return; }
+    setup; mkdir "$T/x" "$TEST_TMP/bin"; sed -i "s/^PRIVATE_TMP_MAX_AGE_MIN=.*/PRIVATE_TMP_MAX_AGE_MIN=-1/" "$TEST_TMP/etc/t.env"
+    # The server itself is a sleep; the cleaner gets the real bwrap.
+    printf '#!/usr/bin/env bash\nfor a; do [ "$a" != serve ] || exec sleep 60; done\nexec %q "$@"\n' "$(command -v bwrap)" > "$TEST_TMP/bin/bwrap"; chmod +x "$TEST_TMP/bin/bwrap"
+    OPENCODE_SERVER_PASSWORD=sekret-value PATH="$TEST_TMP/bin:$PATH" CHARGEHAND_ETC="$TEST_TMP/etc" CHARGEHAND_LEGACY_TMP="$TEST_TMP/legacy" \
+        bash "$SCRIPT" >/dev/null 2>"$TEST_TMP/err" & local server=$! cleaner=''
+    for _ in $(seq 100); do [ -e "$T/x" ] || break; sleep 0.1; done
+    gone x; assert_contains "it reports in the server's terminal" "$(cat "$TEST_TMP/err")" "deleted 1"
+    cleaner="$(pgrep -f -- "--clean-tmp --until-exit $server\$" | head -1)"
+    assert_eq "it runs" "$([ -n "$cleaner" ] && echo yes)" "yes"
+    assert_eq "the password is not in its environment" "$(tr '\0' '\n' < "/proc/${cleaner:-self}/environ" | grep -c sekret-value)" "0"
+    kill "$server"; wait "$server" 2>/dev/null
+}
+test_the_folder_is_private() {
+    [ -S "/run/user/$(id -u)/podman/podman.sock" ] || { echo "  skip  no podman socket"; return; }
+    setup; chmod 755 "$T"; CHARGEHAND_ETC="$TEST_TMP/etc" bash "$SCRIPT" --selftest --project t >/dev/null 2>&1
+    assert_eq "mode" "$(stat -c %a "$T")" "700"
+}
 test_arguments() {
     setup; clean --nope >/dev/null; assert_eq "unknown flag" "$?" "2"
     clean --until-exit 'x;y' >/dev/null; assert_eq "bad pid" "$?" "2"
@@ -194,12 +247,13 @@ test_settings() {
     assert_eq "home and slash" "$(private_tmp_parent)" "~/scratch"; assert_eq "half a day" "$(private_tmp_max_age_min)" "720"
     write_config '{"private_tmp": {"max_age_days": 0}}'; assert_eq "0 stays 0" "$(private_tmp_max_age_min)" "0"
     local bad
-    for bad in '"relative/x"' '"/a/../b"' '"/a b"'; do
+    for bad in '"/"' '"relative/x"' '"/a/../b"' '"/a b"'; do
         write_config "{\"private_tmp\": {\"parent\": $bad}}"; (private_tmp_parent) >/dev/null 2>&1; assert_eq "parent $bad" "$?" "2"
     done
     for bad in '"2"' -1 null; do
         write_config "{\"private_tmp\": {\"max_age_days\": $bad}}"; (private_tmp_max_age_min) >/dev/null 2>&1; assert_eq "age $bad" "$?" "2"
     done
     assert_contains "systemd-tmpfiles leaves it alone" "$(render_tmpfiles /var/tmp opencode)" "x /var/tmp/chargehand-opencode"
+    assert_contains "and the earlier folders" "$(render_tmpfiles /var/tmp opencode)" "x /tmp/chargehand-opencode-verify"
 }
 run_tests

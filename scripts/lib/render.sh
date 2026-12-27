@@ -116,7 +116,7 @@ private_tmp_parent() {
     [ -f "$HARNESS_CONFIG_DIR/config.json" ] || v=/var/tmp
     [[ "$v" == /* || "$v" == "~" || "$v" == "~/"* ]] && [[ "$v" != *..* && "$v" != *[[:space:]]* ]] \
         || die "config.json: private_tmp.parent must be an absolute path or start with ~/, without spaces (got \"$v\")"
-    [ "$v" = / ] || v="${v%/}"
+    v="${v%/}"; [ -n "$v" ] || die "config.json: private_tmp.parent cannot be /"
     printf '%s\n' "$v"
 }
 # private_tmp_max_age_min: config.json "private_tmp".max_age_days (default 2, fractions allowed) in
@@ -129,9 +129,11 @@ private_tmp_max_age_min() {
         || die "config.json: private_tmp.max_age_days must be a number of days, 0 to 3650"
 }
 # render_tmpfiles PARENT AGENT: keeps systemd-tmpfiles (30 days in /var/tmp on most systems) out of
-# the private /tmp folders: it knows nothing about git work that exists nowhere else.
+# the private /tmp folders, those of a version that kept them in /tmp too: it knows nothing about
+# git work that exists nowhere else.
 render_tmpfiles() {
-    printf '# Managed by chargehand setup-agent-user.sh\nx %s\nx %s\n' "$1/chargehand-$2" "$1/chargehand-$2-verify"
+    printf '# Managed by chargehand setup-agent-user.sh\n'
+    printf 'x %s\n' "$1/chargehand-$2" "$1/chargehand-$2-verify" "/tmp/chargehand-$2" "/tmp/chargehand-$2-verify"
 }
 
 # env_drift NAME: one warning line when the root-owned settings setup installed for project NAME

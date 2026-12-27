@@ -38,7 +38,8 @@
 # Exit codes: 0 ok (verify: build and every suite passed); 10 verify ran and the build, a suite or
 # the E2E run failed or timed out; 3 another verify of this project is running; 4 the sandbox could
 # not start (no Podman socket); 2 usage or config; anything else (1, 128 ...) the sandbox or the
-# checkout itself failed. clean-tmp: 0; 1 something could not be checked or deleted. serve and selftest: 0, or the failure's own code. claude: claude's own
+# checkout itself failed. clean-tmp: 0; 1 a
+# folder could not be cleaned or an entry not deleted (what cannot be read is kept, and named). serve and selftest: 0, or the failure's own code. claude: claude's own
 # code; 3 another run of this brief is going; 2 usage, config, a missing exchange file or worktree.
 set -euo pipefail
 
@@ -141,19 +142,48 @@ own_tmp() { [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }
 # The cleaner's inner half, run in a sandbox of its own by clean_tmp below: /tmp is the folder to
 # clean, the clones and mirrors are read-only, there is no network. It has to run there because it
 # runs git on repositories agents made, whose config can name commands to run.
-# stdin: the entries in use, NUL-separated. REPOS: the clones and mirrors, one per line.
+# It runs twice. PASS=judge: every entry; prints the ones to delete, NUL-separated, and "/done".
+# PASS=delete: deletes those, unless they came into use or changed since: judging can take minutes.
+# stdin: the entries in use, NUL-separated; then "/done" and, to delete, the entries, "/done" again.
+# REPOS: the clones and mirrors, one per line. What it has to say goes to stderr.
 read -r -d '' CLEAN <<'EOS' || true
 set -uo pipefail
 cd /tmp || exit 1
 # Everything below deletes: only ever in the folder meant, whatever /tmp turned out to be here.
-[ "$(stat -c %d:%i .)" = "$FOLDER" ] || { echo "/tmp is not the folder to clean; nothing deleted"; exit 1; }
+say() { printf 'chargehand-sandbox: %s: %s\n' "$NAME" "$1" >&2; }
+[ "$(stat -c %d:%i .)" = "$FOLDER" ] || { say "/tmp is not the folder to clean; nothing deleted"; exit 1; }
 export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-g() { local d="$1"; shift; timeout -k 5 120 git --git-dir="$d" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@" 2>/dev/null; }
+g() { local d="$1"; shift; timeout -k 5 120 git --git-dir="$d" -c core.fsmonitor=false -c core.hooksPath=/dev/null -c safe.directory='*' "$@" 2>/dev/null; }
 declare -A busy=()
-while IFS= read -r -d '' n; do busy["$n"]="in use by a running process"; done
+n=''
+while IFS= read -r -d '' n && [ "$n" != /done ]; do busy["$n"]="in use by a running process"; done
+[ "$n" = /done ] || { say "cannot tell what is in use; nothing deleted"; exit 1; }
+now="$(date +%s)"; cut="@$((now - MAX_AGE_MIN * 60))"
+# newer ENTRY: prints something when anything in it is newer than the age; fails when it cannot read
+# all of it. A hard-linked file's ctime moves whenever another clone links to it, so only its mtime
+# counts.
+newer() {
+    find "./$1" \( -newermt "$cut" -o \( -newerct "$cut" \( -type d -o -links 1 \) \) \) -print -quit 2>/dev/null
+}
+if [ "$PASS" = delete ]; then
+    deleted=0 kb=0 status=0
+    while IFS= read -r -d '' e && [ "$e" != /done ]; do
+        q="$(printf '%q' "$e")"
+        if [ -n "${busy["$e"]:-}" ]; then say "kept $q: it came into use"; continue; fi
+        if ! new="$(newer "$e")" || [ -n "$new" ]; then say "kept $q: it changed"; continue; fi
+        size="$(du -skx -- "./$e" 2>/dev/null | cut -f1)"
+        # Read-only folders (a Go module cache) refuse rm. Only folders: a file may be hard-linked.
+        [ -L "$e" ] || find "./$e" -type d ! -perm -u+rwx -exec chmod u+rwx {} + 2>/dev/null
+        if ! rm -rf --one-file-system -- "./$e" 2>/dev/null; then say "could not delete $q"; status=1; continue; fi
+        deleted=$((deleted + 1)) kb=$((kb + ${size:-0}))
+    done
+    say "deleted $deleted (about $((kb / 1024)) MB)"
+    exit "$status"
+fi
 # A repository another one borrows objects from (git clone --shared or --reference).
 while IFS= read -r -d '' f; do
     while IFS= read -r a; do
+        case "$a" in /*) ;; *) a="$(realpath -m "${f%/info/alternates}/$a")" ;; esac
         case "$a" in /tmp/*) ;; *) continue ;; esac
         IFS=/ read -r one two _ <<<"${a#/tmp/}"
         IFS=/ read -r own_one own_two _ <<<"${f#./}"
@@ -180,7 +210,7 @@ elsewhere() {
 # hold ENTRY REPO: prints why the repository must be kept, or nothing. REPO is a .git (folder or
 # file) or a bare repository. Whatever cannot be read is kept.
 hold() {
-    local e="/tmp/$1" d="/tmp/$2" wt='' common st p index
+    local e="/tmp/$1" d="/tmp/$2" wt='' common st p index trees
     [ "${d##*/}" != .git ] || wt="${d%/.git}"
     common="$(g "$d" rev-parse --path-format=absolute --git-common-dir)" || { echo "cannot read the repository"; return; }
     if [ -n "$wt" ]; then
@@ -198,10 +228,14 @@ hold() {
     case "$common/" in
         "$e"/*)
             if g "$d" rev-parse -q --verify refs/stash >/dev/null; then echo "a stash"; return; fi
+            # A worktree outside /tmp may be in a folder that is not mounted here: count it as there.
+            trees="$(g "$d" worktree list --porcelain)" || { echo "cannot list its worktrees"; return; }
             while IFS= read -r p; do
-                case "$p/" in "$e"/*) continue ;; esac
-                [ ! -e "$p" ] || { echo "a worktree elsewhere belongs to it"; return; }
-            done < <(g "$d" worktree list --porcelain | sed -n 's/^worktree //p')
+                case "$p/" in "$e"/*) continue ;; /tmp/*) [ -e "$p" ] || continue ;; esac
+                echo "a worktree elsewhere belongs to it"; return
+            done < <(sed -n 's/^worktree //p' <<<"$trees")
+            # The refs, HEADs and stash; not the reflog: what was amended or reset away was dropped
+            # on purpose.
             st="$(g "$d" rev-list --all --not --remotes)" ;;
         *)  # A linked worktree: its branches and stash live in the other repository, but a detached
             # HEAD does not.
@@ -210,15 +244,13 @@ hold() {
     [ -z "$st" ] || elsewhere <<<"$st" || echo "commits that exist nowhere else"
 }
 
-deleted=0 recent=0 kept=0 kb=0 status=0
-now="$(date +%s)"; cut="@$((now - MAX_AGE_MIN * 60))"
+recent=0 kept=0 go=0
+keep() { say "kept $1: $2"; kept=$((kept + 1)); }
 consider() {   # consider ENTRY
-    local e="$1" new why='' repo size q repos
+    local e="$1" new why repo q repos
     q="$(printf '%q' "$e")"
-    # Its age is that of the newest thing in it. A hard-linked file's ctime moves whenever another
-    # clone links to it, so only its mtime counts.
-    new="$(find "./$e" \( -newermt "$cut" -o \( -newerct "$cut" \( -type d -o -links 1 \) \) \) -print -quit 2>/dev/null)" \
-        || { echo "kept $q: cannot read all of it"; kept=$((kept + 1)); return; }
+    # Its age is that of the newest thing in it.
+    new="$(newer "$e")" || { keep "$q" "cannot read all of it"; return; }
     if [ -n "$new" ]; then recent=$((recent + 1)); return; fi
     why="${busy["$e"]:-}"
     if [ -z "$why" ] && [ -d "$e" ] && [ ! -L "$e" ]; then
@@ -233,15 +265,9 @@ consider() {   # consider ENTRY
             [ -z "$why" ] || { [ "$repo" = "$e/.git" ] || why+=" ($(printf '%q' "$repo"))"; break; }
         done
     fi
-    if [ -n "$why" ]; then echo "kept $q: $why"; kept=$((kept + 1)); return; fi
-    size="$(du -skx -- "./$e" 2>/dev/null | cut -f1)"
-    if [ -n "$DRY" ]; then echo "would delete $q"
-    else
-        # Read-only folders (a Go module cache) refuse rm. Only folders: a file may be hard-linked.
-        [ -L "$e" ] || find "./$e" -type d ! -perm -u+rwx -exec chmod u+rwx {} + 2>/dev/null
-        if ! rm -rf --one-file-system -- "./$e" 2>/dev/null; then echo "could not delete $q"; status=1; return; fi
-    fi
-    deleted=$((deleted + 1)) kb=$((kb + ${size:-0}))
+    if [ -n "$why" ]; then keep "$q" "$why"; return; fi
+    [ -z "$DRY" ] || say "would delete $q ($(du -shx -- "./$e" 2>/dev/null | cut -f1))"
+    go=$((go + 1)); printf '%s\0' "$e"
 }
 while IFS= read -r -d '' e; do
     e="${e#./}"
@@ -249,68 +275,93 @@ while IFS= read -r -d '' e; do
         # Folders every session of the tool shares: something in them is always recent, so what they
         # hold is judged one by one.
         opencode | claude-[0-9]*)
-            if [ -d "$e" ] && [ ! -L "$e" ] && [ ! -e "$e/.git" ]; then
+            if [ -d "$e" ] && [ ! -L "$e" ] && [ ! -e "$e/.git" ] && [ ! -e "$e/HEAD" ]; then
                 while IFS= read -r -d '' s; do consider "${s#./}"; done < <(find "./$e" -mindepth 1 -maxdepth 1 -print0)
                 continue
             fi ;;
     esac
     consider "$e"
 done < <(find . -mindepth 1 -maxdepth 1 -print0)
-if [ -n "$DRY" ]; then verb="would delete"; else verb="deleted"; fi
-echo "$verb $deleted (about $((kb / 1024)) MB), kept $kept, $recent recent"
-exit "$status"
+say "$go to delete, $kept kept, $recent recent"
+printf '/done\0'
 EOS
 
-# tmp_in_use: the entries of a private /tmp that a process of this user has open, runs or stands in,
-# or that is a listening socket's path; NUL-separated, one and two levels deep. A sandboxed process
-# shows the path it sees, /tmp/..., whichever private folder that is, so it counts for all of them.
+# tmp_in_use DIR: the entries of a private /tmp that a process of this user has open, runs or stands
+# in, or that is a listening socket's path; NUL-separated, one and two levels deep, then "/done". A
+# sandboxed process shows the path it sees, /tmp/..., whichever private folder that is, so it counts
+# for all of them. Without "/done" the scan failed: it must at least have seen this launcher.
 tmp_in_use() {
-    { find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n' 2>/dev/null || true
-      sed -n 's|^[^/]* \(/.*\)$|\1|p' /proc/[0-9]*/maps /proc/net/unix 2>/dev/null || true
-    } | sort -u | while IFS= read -r p; do
+    local p one two me seen=''
+    me="$(readlink "/proc/$$/cwd")" || return 1
+    while IFS= read -r -d '' p; do
+        [ "$p" != "$me" ] || seen=1
         case "$p" in
             "$1"/*) p="${p#"$1"/}" ;;
             /tmp/*) p="${p#/tmp/}" ;;
             *) continue ;;
         esac
         p="${p% (deleted)}"
-        IFS=/ read -r one two _ <<<"$p"
-        printf '%s\0' "$one"; [ -z "$two" ] || printf '%s\0' "$one/$two"
-    done
+        one="${p%%/*}"; printf '%s\0' "$one"
+        case "$p" in */*) two="${p#*/}"; printf '%s\0' "$one/${two%%/*}" ;; esac
+    done < <( { find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\0' 2>/dev/null || true
+                sed -n 's|^[^/]* \(/.*\)$|\1|p' /proc/[0-9]*/maps /proc/net/unix 2>/dev/null | tr '\n' '\0' || true
+              } | LC_ALL=C grep -zF -e /tmp/ -e "$1/" -e "$me" | sort -zu)   # few of them matter: the loop is slow
+    [ -n "$seen" ] && printf '/done\0'
 }
 
+# clean_box PASS DIR: CLEAN in its sandbox; its stdin and stdout are the lists described there.
+clean_box() {
+    bwrap --die-with-parent --unshare-all --ro-bind /usr /usr \
+        --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+        --ro-bind /etc /etc --proc /proc --dev /dev "$([ "$1" = delete ] && echo --bind || echo --ro-bind)" "$2" /tmp "${clean_binds[@]}" \
+        --clearenv --setenv PATH /usr/bin --setenv HOME /nonexistent --setenv LC_ALL C.UTF-8 \
+        --setenv REPOS "$clean_repos" --setenv MAX_AGE_MIN "$PRIVATE_TMP_MAX_AGE_MIN" --setenv DRY "$dry" \
+        --setenv FOLDER "$(stat -c %d:%i "$2")" --setenv NAME "$2" --setenv PASS "$1" \
+        -- bash -c "$CLEAN" 9<&-
+}
+# clean_folder DIR, with DIR itself on fd 9: its lock, so there is one cleaner at a time.
+clean_folder() {
+    local plan=()
+    flock -n 9 || { echo "chargehand-sandbox: $1 is being cleaned already"; return 0; }
+    mapfile -d '' -t plan < <(tmp_in_use "$1" | clean_box judge "$1")
+    # The status is lost there; the end mark says it got through.
+    [ "${#plan[@]}" -gt 0 ] && [ "${plan[-1]}" = /done ] \
+        || { echo "chargehand-sandbox: $1: judging failed; nothing deleted"; return 1; }
+    if [ -n "$dry" ] || [ "${#plan[@]}" -eq 1 ]; then return 0; fi
+    { tmp_in_use "$1"; printf '%s\0' "${plan[@]}"; } | clean_box delete "$1"
+}
 # clean_tmp: every private /tmp of this user, and those of a version that kept them in /tmp
 # (CHARGEHAND_LEGACY_TMP: for the tests; sudo drops it, like CHARGEHAND_ETC).
+clean_binds=() clean_repos=''
 clean_tmp() {
-    local d p out rc status=0 binds=() repos=''
+    local d p status=0
     [ "$PRIVATE_TMP_MAX_AGE_MIN" != 0 ] || { echo "chargehand-sandbox: private_tmp.max_age_days is 0: nothing is deleted"; return 0; }
+    clean_binds=() clean_repos=''
     for p in "${clones[@]}" "${mirrors[@]}"; do
-        if [ -d "$p" ]; then binds+=(--ro-bind "$p" "$p"); repos+="$p"$'\n'; fi
+        if [ -d "$p" ]; then clean_binds+=(--ro-bind "$p" "$p"); clean_repos+="$p"$'\n'; fi
     done
     while IFS= read -r d; do
-        own_tmp "$d" || continue
-        # One cleaner at a time. The lock is the folder's own, so nothing is left behind.
-        exec 9<"$d"; flock -n 9 || { echo "chargehand-sandbox: $d is being cleaned already"; continue; }
-        rc=0
-        out="$(tmp_in_use "$d" | bwrap --die-with-parent --unshare-all --ro-bind /usr /usr \
-            --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-            --ro-bind /etc /etc --proc /proc --dev /dev --bind "$d" /tmp "${binds[@]}" \
-            --clearenv --setenv PATH /usr/bin --setenv HOME /nonexistent --setenv LC_ALL C.UTF-8 \
-            --setenv REPOS "$repos" --setenv MAX_AGE_MIN "$PRIVATE_TMP_MAX_AGE_MIN" --setenv DRY "$dry" \
-            --setenv FOLDER "$(stat -c %d:%i "$d")" \
-            -- bash -c "$CLEAN" 9<&-)" || rc=$?
-        exec 9<&-
-        [ -z "$out" ] || printf '%s\n' "$out" | sed "s|^|chargehand-sandbox: $d: |"
-        [ "$rc" -eq 0 ] || { echo "chargehand-sandbox: $d: cleaning failed (status $rc)"; status=1; }
+        [ -e "$d" ] || [ -L "$d" ] || continue
+        own_tmp "$d" || { echo "chargehand-sandbox: $d is not a folder owned by $(id -un); not cleaned"; continue; }
+        clean_folder "$d" 9<"$d" || status=1
     done < <(printf '%s\n' "$PRIVATE_TMP" "$PRIVATE_TMP-verify" "${CHARGEHAND_LEGACY_TMP:-/tmp}/chargehand-$(id -un)"{,-verify} | sort -u)
     return "$status"
 }
 if [ "$mode" = clean ]; then
-    [ -n "$until_exit" ] || { clean_tmp; exit $?; }
+    unset OPENCODE_SERVER_PASSWORD   # sudo keeps it for every form of the launcher
+    if [ -z "$until_exit" ]; then
+        rc=0; clean_tmp 2>&1 || rc=$?
+        exit "$rc"
+    fi
     # Beside the server: now and every hour, gone within seconds of the server (tail watches it).
-    while kill -0 "$until_exit" 2>/dev/null; do
+    # Its start time too, so another process that gets its PID is not taken for it.
+    started() { sed 's/^.*) //' "/proc/$until_exit/stat" 2>/dev/null | cut -d' ' -f20; }
+    born="$(started)" || exit 0
+    while [ -n "$born" ] && [ "$(started)" = "$born" ]; do
         clean_tmp >&2 || true
-        timeout 3600 tail --pid="$until_exit" -s 5 -f /dev/null || true
+        [ "$PRIVATE_TMP_MAX_AGE_MIN" != 0 ] || exit 0
+        rc=0; timeout 3600 tail --pid="$until_exit" -s 5 -f /dev/null || rc=$?
+        case "$rc" in 0 | 124) ;; *) sleep 60 ;; esac
     done
     exit 0
 fi
@@ -352,6 +403,7 @@ fi
 mkdir -p "$PRIVATE_TMP" "$HOME/.config/opencode" "$HOME/.local/share/opencode" \
          "$HOME/.local/state/opencode" "$HOME/.cache/opencode"
 own_tmp "$PRIVATE_TMP" || { echo "chargehand-sandbox: $PRIVATE_TMP is not a folder owned by $(id -un); refusing to use it as /tmp" >&2; exit 2; }
+chmod 700 "$PRIVATE_TMP"   # it holds clones of the owner's repositories
 [ -S "$PODMAN_SOCKET" ] || { echo "Podman socket $PODMAN_SOCKET missing: systemctl --user enable --now podman.socket" >&2; exit 4; }
 
 args=(
