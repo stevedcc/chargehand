@@ -116,6 +116,8 @@ private_tmp_parent() {
     [ -f "$HARNESS_CONFIG_DIR/config.json" ] || v=/var/tmp
     [[ "$v" == /* || "$v" == "~" || "$v" == "~/"* ]] && [[ "$v" != *..* && "$v" != *[[:space:]]* ]] \
         || die "config.json: private_tmp.parent must be an absolute path or start with ~/, without spaces (got \"$v\")"
+    # The sandbox compares paths with it as text.
+    case "$v/" in *//*/* | */./*) die "config.json: private_tmp.parent must not have // or /./ in it (got \"$v\")" ;; esac
     v="${v%/}"; [ -n "$v" ] || die "config.json: private_tmp.parent cannot be /"
     printf '%s\n' "$v"
 }

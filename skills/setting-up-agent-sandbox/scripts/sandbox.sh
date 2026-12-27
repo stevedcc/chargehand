@@ -211,7 +211,7 @@ elsewhere() {
 # hold ENTRY REPO: prints why the repository must be kept, or nothing. REPO is a .git (folder or
 # file) or a bare repository. Whatever cannot be read is kept.
 hold() {
-    local e="/tmp/$1" d="/tmp/$2" wt='' common st p index trees
+    local e="/tmp/$1" d="/tmp/$2" wt='' common st p index trees head logs
     [ "${d##*/}" != .git ] || wt="${d%/.git}"
     common="$(g "$d" rev-parse --path-format=absolute --git-common-dir)" || { echo "cannot read the repository"; return; }
     if [ -n "$wt" ]; then
@@ -226,6 +226,12 @@ hold() {
     if ! g "$d" rev-parse -q --verify 'HEAD^{commit}' >/dev/null && ! g "$d" symbolic-ref -q HEAD >/dev/null; then
         echo "cannot read its HEAD"; return
     fi
+    # git takes a reflog it cannot read for an empty one, and says nothing.
+    logs="$(g "$d" rev-parse --path-format=absolute --git-path logs/HEAD)" || { echo "cannot read the repository"; return; }
+    case "$common/" in "$e"/*) logs="${logs%/HEAD}" ;; esac
+    if [ -e "$logs" ] && { ! p="$(find "$logs" ! -readable -print -quit 2>/dev/null)" || [ -n "$p" ]; }; then
+        echo "cannot read its reflog"; return
+    fi
     case "$common/" in
         "$e"/*)
             if g "$d" rev-parse -q --verify refs/stash >/dev/null; then echo "a stash"; return; fi
@@ -239,8 +245,11 @@ hold() {
             st="$(g "$d" rev-list --all --reflog --not --remotes)" ;;
         *)  # A linked worktree: its branches and stash live in the other repository, but a detached
             # HEAD, and what its reflog has, do not.
-            st="$( { g "$d" rev-parse -q --verify HEAD; g "$d" log -g --format=%H HEAD; } | sort -u)"
-            [ -z "$st" ] || st="$(g "$d" rev-list --stdin --not --glob='refs/*' <<<"$st")" ;;
+            st=''
+            if head="$(g "$d" rev-parse -q --verify HEAD)"; then   # else: no commit yet
+                st="$(g "$d" log -g --format=%H HEAD)" || { echo "cannot list its commits"; return; }
+                st="$(g "$d" rev-list --stdin --not --glob='refs/*' <<<"$head"$'\n'"${st:-$head}")"
+            fi ;;
     esac || { echo "cannot list its commits"; return; }
     [ -z "$st" ] || elsewhere <<<"$st" || echo "commits that exist nowhere else"
 }

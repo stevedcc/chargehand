@@ -118,6 +118,15 @@ test_linked_worktrees_of_the_clone() {
     gone wclean; gone wbranch; stays wdirty; stays wloose
     assert_contains "a detached commit" "$out" "kept wloose: commits that exist nowhere else"
 }
+test_a_repository_whose_reflog_cannot_be_read_is_kept() {
+    setup
+    in_box "cd $TEST_TMP/clone && git worktree add -q --detach /tmp/tree && git worktree add -q --orphan -b new /tmp/unborn"
+    chmod 000 "$TEST_TMP/clone/.git/worktrees/tree/logs/HEAD"
+    git clone -q "$TEST_TMP/clone" "$T/own"; chmod 000 "$T/own/.git/logs/refs/heads/main"
+    out="$(clean_all)"; stays tree; stays own
+    assert_contains "says why" "$out" "kept tree: cannot read its reflog"
+    gone unborn   # no commit yet is not an error
+}
 test_unreadable_repositories_are_kept() {
     setup; mkdir -p "$T/broken/.git" "$T/orphan"; echo "gitdir: /gone/x" > "$T/orphan/.git"
     out="$(clean_all)"; stays broken; stays orphan
@@ -264,7 +273,7 @@ test_settings() {
     assert_eq "home and slash" "$(private_tmp_parent)" "~/scratch"; assert_eq "half a day" "$(private_tmp_max_age_min)" "720"
     write_config '{"private_tmp": {"max_age_days": 0}}'; assert_eq "0 stays 0" "$(private_tmp_max_age_min)" "0"
     local bad
-    for bad in '"/"' '"relative/x"' '"/a/../b"' '"/a b"'; do
+    for bad in '"/"' '"/a//b"' '"/a/./b"' '"relative/x"' '"/a/../b"' '"/a b"'; do
         write_config "{\"private_tmp\": {\"parent\": $bad}}"; (private_tmp_parent) >/dev/null 2>&1; assert_eq "parent $bad" "$?" "2"
     done
     for bad in '"2"' -1 null; do
