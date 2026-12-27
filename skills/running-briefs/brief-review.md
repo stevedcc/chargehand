@@ -17,4 +17,6 @@ You are reviewing the **brief** `{BRIEF}` for {TAG}, before anyone implements it
 
 Never type the literal tool-call tag (tool_call in angle brackets), not even to quote it: your turn is cut off there. If you must name it, write TC-TAG.
 
+**Before the final message,** delete the clones, builds and probes you made in /tmp, and nothing else there (it is shared).
+
 **Final message** (your report, not a file): the findings and "Ready to implement: yes/no".

@@ -139,6 +139,18 @@ install -o root -g root -m 0755 "$here/sandbox.sh" "$LAUNCHER"
 sed -i -e "s|^HARNESS_ETC=.*|HARNESS_ETC=$ETC|" -e "s|^HARNESS_SHARE=.*|HARNESS_SHARE=$SHARE|" "$LAUNCHER"
 grep -E '^HARNESS_(ETC|SHARE)=' "$LAUNCHER"
 
+step "9b. the sandboxes' private /tmp folders"
+tmp_parent="$(private_tmp_parent)"
+case "$tmp_parent" in "~"*) tmp_parent="$AGENT_HOME${tmp_parent#\~}" ;; esac
+[ -d "$tmp_parent" ] || die "config.json: private_tmp.parent: no folder $tmp_parent"
+if [ -d /etc/tmpfiles.d ]; then render_tmpfiles "$tmp_parent" "$AGENT" > /etc/tmpfiles.d/chargehand.conf; fi
+for d in "$tmp_parent/chargehand-$AGENT" "$tmp_parent/chargehand-$AGENT-verify"; do
+    # Made here because the agent may not be able to write the parent. Never touched when it exists:
+    # the launcher refuses one that is not the agent's.
+    [ -e "$d" ] || [ -L "$d" ] || install -d -o "$AGENT" -g "$(id -gn "$AGENT")" -m 0755 "$d"
+    echo "$d ($(stat -f -c %T "$d"))"
+done
+
 step "10. implementer rules and subagents in $SHARE (root-owned, read-only to the agent)"
 install -d -o root -g root -m 0755 "$SHARE" "$SHARE/agents"
 render_rules "$HARNESS_ROOT/implementer/rules.md" "$SHARE/rules.md" > "$SHARE/rules.md.tmp"

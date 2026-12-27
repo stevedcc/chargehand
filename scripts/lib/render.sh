@@ -83,6 +83,10 @@ render_env() {
     q SELFTEST_EXTRA "$(jq -r '(.selftest_extra // [])[] | "\(.name)\t\(.cmd)"' "$f")"
     local exch; exch="$(exchange_dir "$f" "$2")" || exit 2
     q EXCHANGE "$exch"
+    local parent min
+    parent="$(private_tmp_parent)" && min="$(private_tmp_max_age_min)" || exit 2
+    q PRIVATE_TMP_PARENT "$parent"
+    q PRIVATE_TMP_MAX_AGE_MIN "$min"
     # The sandbox-Claude engine (config.json "claude_code"); a leading ~ is the agent's home.
     if claude_code_enabled; then
         q CLAUDE_ENABLED 1
@@ -101,6 +105,33 @@ render_env() {
     else
         q CLAUDE_ENABLED 0
     fi
+}
+
+# private_tmp_parent: config.json "private_tmp".parent, the folder that holds the sandboxes' private
+# /tmp folders, chargehand-<agent> and chargehand-<agent>-verify (a leading ~ is the agent's home).
+# Only the parent is configurable: old entries in those folders are deleted, so their own names are
+# fixed and a slip here can never point the cleaning at anything else.
+private_tmp_parent() {
+    local v; v="$(jq -r '.private_tmp.parent // "/var/tmp"' "$HARNESS_CONFIG_DIR/config.json" 2>/dev/null)" || v=
+    [ -f "$HARNESS_CONFIG_DIR/config.json" ] || v=/var/tmp
+    [[ "$v" == /* || "$v" == "~" || "$v" == "~/"* ]] && [[ "$v" != *..* && "$v" != *[[:space:]]* ]] \
+        || die "config.json: private_tmp.parent must be an absolute path or start with ~/, without spaces (got \"$v\")"
+    [ "$v" = / ] || v="${v%/}"
+    printf '%s\n' "$v"
+}
+# private_tmp_max_age_min: config.json "private_tmp".max_age_days (default 2, fractions allowed) in
+# minutes; 0 means nothing is deleted.
+private_tmp_max_age_min() {
+    [ -f "$HARNESS_CONFIG_DIR/config.json" ] || { echo 2880; return; }
+    jq -er '(.private_tmp | if type == "object" and has("max_age_days") then .max_age_days else 2 end)
+        | if type == "number" and . >= 0 and . <= 3650 then (. * 1440 | ceil) else error("bad") end' \
+        "$HARNESS_CONFIG_DIR/config.json" 2>/dev/null \
+        || die "config.json: private_tmp.max_age_days must be a number of days, 0 to 3650"
+}
+# render_tmpfiles PARENT AGENT: keeps systemd-tmpfiles (30 days in /var/tmp on most systems) out of
+# the private /tmp folders: it knows nothing about git work that exists nowhere else.
+render_tmpfiles() {
+    printf '# Managed by chargehand setup-agent-user.sh\nx %s\nx %s\n' "$1/chargehand-$2" "$1/chargehand-$2-verify"
 }
 
 # env_drift NAME: one warning line when the root-owned settings setup installed for project NAME
@@ -122,6 +153,7 @@ render_sudoers() {
     local owner="$1" agent="$2" l="$3" p cmds; shift 3
     cmds="$l \"\""
     for p in "$@"; do cmds+=", $l --selftest --project $p, $l --verify --project $p *"; done
+    cmds+=", $l --clean-tmp, $l --clean-tmp --dry-run"
     # The sandbox-Claude form, only when config.json has "claude_code". sudoers' "*" matches spaces
     # too, so the launcher itself refuses anything but its exact shape (tag, model, session id).
     if claude_code_enabled; then

@@ -90,6 +90,25 @@ OpenCode. No MCP servers (`--strict-mcp-config`, empty config); `DISABLE_AUTOUPD
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. OpenCode's server never gets the Claude mounts.
 Updating Claude Code: as the agent user, `~/.local/bin/claude update`, then the self-test.
 
+## The private /tmp
+The agents' `/tmp` is `/var/tmp/chargehand-<agent>` on the host, and verify's is the same with
+`-verify`: on disk, because `/tmp` is memory on many systems. The self-test fails if it is in memory.
+The server deletes old entries when it starts and every hour (it says what in its terminal).
+
+- **Settings:** `config.json`'s `"private_tmp": {"parent": "/var/tmp", "max_age_days": 2}` (these are
+  the defaults; `0` never deletes). They reach the sandbox with setup, run for every project, and a
+  restart of the server.
+- **Age** is that of the newest thing inside an entry. The folders `opencode` and `claude-<uid>`,
+  which all sessions share, are judged by what they hold.
+- **Kept whatever its age, and named:** what a running process has open, and a repository with
+  uncommitted changes, a stash, or commits that no branch of a clone or mirror has. These pile up:
+  look at them now and then.
+- **By hand:** `sudo -n -u <agent> /usr/local/bin/chargehand-sandbox --clean-tmp --dry-run` lists what
+  would go; without `--dry-run` it goes.
+- Setup tells systemd-tmpfiles to leave the folders alone (`/etc/tmpfiles.d/chargehand.conf`).
+- After the update that moved them, sessions no longer see what they had in the old
+  `/tmp/chargehand-<agent>`. The cleaner empties that folder by the same rules.
+
 ## Updating OpenCode
 The owner runs `bash <plugin>/skills/setting-up-agent-sandbox/scripts/update-opencode.sh --project <name>`
 (it asks for their sudo password for the upgrade; give it ready to paste, never run it yourself).
